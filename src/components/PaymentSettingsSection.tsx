@@ -288,15 +288,52 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       if (
-        typeof reader.result === 'string' &&
-        isSafeUploadedQrDataUrl(reader.result)
+        typeof reader.result !== 'string' ||
+        !isSafeUploadedQrDataUrl(reader.result)
       ) {
-        setUploadDraftDataUrl(reader.result);
+        setQrError('Invalid image data. Please choose a valid PNG or JPG file.');
+        return;
+      }
+
+      const rawDataUrl = reader.result;
+      if (rawDataUrl.length <= 680000) {
+        setUploadDraftDataUrl(rawDataUrl);
         setUploadDraftFileName(file.name);
         setQrSuccess('Preview ready. Click "Save QR Image" to apply changes.');
-      } else {
-        setQrError('Invalid image data. Please choose a valid PNG or JPG file.');
+        return;
       }
+
+      // Compress oversized QR uploads on-device so they sync reliably to cloud storage
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 760;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setQrError('Could not process image. Try a smaller PNG or JPG file.');
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL('image/jpeg', 0.85);
+        if (compressed.length > 740000 || !isSafeUploadedQrDataUrl(compressed)) {
+          setQrError('Image is still too large after compression. Try a smaller QR image or use an HTTPS URL.');
+          return;
+        }
+        setUploadDraftDataUrl(compressed);
+        setUploadDraftFileName(file.name);
+        setQrSuccess('Image optimized for cloud sync. Click "Save QR Image" to apply.');
+      };
+      img.onerror = () => {
+        setQrError('Could not read image dimensions.');
+      };
+      img.src = rawDataUrl;
     };
     reader.onerror = () => {
       setQrError('Failed to read selected image.');
@@ -523,7 +560,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
             <p className="mt-0.5 text-xs text-slate-400">
               Upload a PNG, JPG, or JPEG image or link a direct HTTPS QR image
               URL for the ₹{currentFee.toLocaleString('en-IN')} direct QR
-              payment screen. Saved in local browser storage.
+              payment screen. Synced across all devices via the cloud database.
             </p>
           </div>
 

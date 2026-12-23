@@ -171,8 +171,8 @@ export const PaymentInstructionsSection: React.FC<
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
               Edit the English instructions shown above the QR code and the
-              Hinglish information shown below it. Stored in local browser
-              storage.
+              Hinglish information shown below it. Synced across all devices via
+              the cloud database.
             </p>
           </div>
           {hasUnsavedChanges ? (

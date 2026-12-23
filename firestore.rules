@@ -1,0 +1,305 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Primitives & RBAC Helpers
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidIpCodeId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 14 && id.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidCountryCode(code) {
+      return code is string && code in ['US', 'GB', 'IN', 'DE', 'SG', 'JP', 'CA', 'FR', 'NL', 'AU'];
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'panelaccess379@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidAdminAccount(data) {
+      return data.keys().hasAll(['id', 'adminId', 'username', 'role', 'active', 'createdAt'])
+        && data.keys().hasOnly(['id', 'adminId', 'username', 'email', 'role', 'active', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.adminId)
+        && data.adminId.size() <= 64
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.role is string && data.role in ['Super Admin', 'Operator', 'Moderator']
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 32;
+    }
+
+    function isValidRedeemCode(data, codeId) {
+      return data.keys().hasAll(['id', 'code', 'tierLabel', 'description', 'enabled', 'used', 'usedCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'balance', 'expiryDate', 'tierLabel', 'description', 'enabled', 'used', 'usedCount', 'createdAt', 'updatedAt'])
+        && isValidCodeId(data.id)
+        && data.id == codeId
+        && isValidCodeId(data.code)
+        && data.code == codeId
+        && (!('balance' in data) || data.balance == null || (data.balance is number && data.balance >= 0 && data.balance <= 100000000))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 16))
+        && data.tierLabel is string && data.tierLabel.size() <= 80
+        && data.description is string && data.description.size() <= 300
+        && data.enabled is bool
+        && data.used is bool
+        && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 100000000
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 32
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIpCode(data, codeId) {
+      return data.keys().hasAll(['id', 'code', 'countryCode', 'label', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'countryCode', 'label', 'enabled', 'createdAt', 'updatedAt'])
+        && isValidIpCodeId(data.id)
+        && data.id == codeId
+        && isValidIpCodeId(data.code)
+        && data.code == codeId
+        && isValidCountryCode(data.countryCode)
+        && data.label is string && data.label.size() <= 120
+        && data.enabled is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 32
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVpnEntry(data, entryId) {
+      return data.keys().hasAll(['id', 'countryCode', 'countryName', 'city', 'ipAddress', 'ipCode', 'enabled', 'createdAt'])
+        && data.keys().hasOnly(['id', 'countryCode', 'countryName', 'city', 'ipAddress', 'ipCode', 'enabled', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == entryId
+        && isValidCountryCode(data.countryCode)
+        && data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 64
+        && isValidIpCodeId(data.ipCode)
+        && data.enabled is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 32;
+    }
+
+    function isValidConnectionRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'countryCode', 'countryName', 'ipAddress', 'redeemCode', 'redeemValidation', 'ipCode', 'ipCodeValidation', 'requestedAt', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'countryCode', 'countryName', 'ipAddress', 'redeemCode', 'redeemValidation', 'ipCode', 'ipCodeValidation', 'requestedAt', 'status', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == requestId
+        && (data.countryCode == null || isValidCountryCode(data.countryCode))
+        && data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 80
+        && data.ipAddress is string && data.ipAddress.size() <= 64
+        && data.redeemCode is string && data.redeemCode.size() <= 64
+        && data.redeemValidation is string && data.redeemValidation in ['Valid', 'Invalid', 'Disabled', 'None']
+        && data.ipCode is string && data.ipCode.size() <= 32
+        && data.ipCodeValidation is string && data.ipCodeValidation in ['Valid', 'Invalid', 'Disabled', 'None']
+        && data.requestedAt is string && data.requestedAt.size() >= 1 && data.requestedAt.size() <= 40
+        && data.status is string && data.status in ['Connected', 'Rejected', 'Approved', 'Flagged']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQrValue(val) {
+      return val == null || (
+        val is string &&
+        val.size() <= 750000 &&
+        (val.matches('^data:image/(png|jpeg|jpg);base64,[A-Za-z0-9+/=\\s]+$') || val.matches('^https://[^\\s<>"]+$'))
+      );
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll([
+          'qrImageDataUrl',
+          'qrFileName',
+          'qrSource',
+          'paymentEnabled',
+          'serviceFee',
+          'englishInstructionsHeading',
+          'englishInstructionsBody',
+          'hinglishInstructionsHeading',
+          'hinglishInstructionsBody',
+          'updatedAt',
+          'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'qrImageDataUrl',
+          'qrFileName',
+          'qrSource',
+          'paymentEnabled',
+          'serviceFee',
+          'englishInstructionsHeading',
+          'englishInstructionsBody',
+          'hinglishInstructionsHeading',
+          'hinglishInstructionsBody',
+          'updatedAt',
+          'serverUpdatedAt'
+        ])
+        && isValidQrValue(data.qrImageDataUrl)
+        && data.qrFileName is string && data.qrFileName.size() <= 255
+        && data.qrSource is string && data.qrSource in ['none', 'upload', 'url']
+        && data.paymentEnabled is bool
+        && data.serviceFee is number && data.serviceFee >= 1 && data.serviceFee <= 1000000
+        && data.englishInstructionsHeading is string && data.englishInstructionsHeading.size() >= 1 && data.englishInstructionsHeading.size() <= 120
+        && data.englishInstructionsBody is string && data.englishInstructionsBody.size() >= 1 && data.englishInstructionsBody.size() <= 600
+        && data.hinglishInstructionsHeading is string && data.hinglishInstructionsHeading.size() >= 1 && data.hinglishInstructionsHeading.size() <= 120
+        && data.hinglishInstructionsBody is string && data.hinglishInstructionsBody.size() >= 1 && data.hinglishInstructionsBody.size() <= 600
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'orderId', 'countryCode', 'countryName', 'ipAddress', 'redeemCode', 'ipCode', 'amount', 'referenceId', 'status', 'createdAt', 'updatedAt', 'auditLog'])
+        && data.keys().hasOnly(['id', 'orderId', 'countryCode', 'countryName', 'ipAddress', 'redeemCode', 'ipCode', 'amount', 'referenceId', 'status', 'createdAt', 'updatedAt', 'auditLog'])
+        && isValidId(data.id)
+        && data.id == requestId
+        && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 64
+        && isValidCountryCode(data.countryCode)
+        && data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 80
+        && data.ipAddress is string && data.ipAddress.size() <= 64
+        && data.redeemCode is string && data.redeemCode.size() <= 64
+        && data.ipCode is string && data.ipCode.size() <= 32
+        && data.amount is number && data.amount >= 1 && data.amount <= 1000000
+        && data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 64
+        && data.status is string && data.status in ['Pending', 'PAID', 'Rejected']
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 40
+        && data.auditLog is list && data.auditLog.size() <= 50
+        && (data.auditLog.size() == 0 || data.auditLog[0] is map);
+    }
+
+    // ------------------------------------------------------------------
+    // Collections
+    // ------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminAccount(incoming());
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminAccount(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['adminId', 'username', 'email', 'role', 'active']);
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /redeemCodes/{codeId} {
+      allow get: if isValidCodeId(codeId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidCodeId(codeId) && isValidRedeemCode(incoming(), codeId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidCodeId(codeId) && isValidRedeemCode(incoming(), codeId)
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'expiryDate', 'tierLabel', 'description', 'enabled', 'used', 'usedCount', 'updatedAt']);
+      allow delete: if isAdmin() && isValidCodeId(codeId);
+    }
+
+    match /ipCodes/{codeId} {
+      allow get: if isValidIpCodeId(codeId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidIpCodeId(codeId) && isValidIpCode(incoming(), codeId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidIpCodeId(codeId) && isValidIpCode(incoming(), codeId)
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['countryCode', 'label', 'enabled', 'updatedAt']);
+      allow delete: if isAdmin() && isValidIpCodeId(codeId);
+    }
+
+    match /vpnEntries/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId) && isValidVpnEntry(incoming(), entryId);
+      allow update: if isAdmin() && isValidId(entryId) && isValidVpnEntry(incoming(), entryId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['countryCode', 'countryName', 'city', 'ipAddress', 'ipCode', 'enabled']);
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    match /connectionRequests/{requestId} {
+      allow get: if isAdmin() && isValidId(requestId);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId)
+        && isValidConnectionRequest(incoming(), requestId)
+        && incoming().status in ['Connected', 'Rejected']
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId)
+        && isValidConnectionRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    match /paymentSettings/{settingsId} {
+      allow get: if settingsId == 'default';
+      allow list: if false;
+      allow create: if isAdmin() && settingsId == 'default' && isValidPaymentSettings(incoming())
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isAdmin() && settingsId == 'default' && isValidPaymentSettings(incoming())
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'qrImageDataUrl',
+          'qrFileName',
+          'qrSource',
+          'paymentEnabled',
+          'serviceFee',
+          'englishInstructionsHeading',
+          'englishInstructionsBody',
+          'hinglishInstructionsHeading',
+          'hinglishInstructionsBody',
+          'updatedAt',
+          'serverUpdatedAt'
+        ]);
+      allow delete: if isAdmin() && settingsId == 'default';
+    }
+
+    match /paymentRequests/{requestId} {
+      allow get: if isAdmin() && isValidId(requestId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(requestId) && isValidPaymentRequest(incoming(), requestId);
+      allow update: if isAdmin() && isValidId(requestId) && isValidPaymentRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'auditLog']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+  }
+}

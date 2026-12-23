@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "AdminAccount": {
+      "title": "Admin Account",
+      "description": "Authorized administrator role record for IndoXDPro cloud management.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["Super Admin", "Operator", "Moderator"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "adminId", "username", "role", "active", "createdAt"]
+    },
+    "RedeemCode": {
+      "title": "Redeem Code",
+      "description": "Admin-managed redeem code keyed by uppercase normalized code ID for single-document live verification across devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z0-9_\\-]+$" },
+        "balance": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 16 },
+        "tierLabel": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "enabled": { "type": "boolean" },
+        "used": { "type": "boolean" },
+        "usedCount": { "type": "number" },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "tierLabel", "description", "enabled", "used", "usedCount", "createdAt", "updatedAt"]
+    },
+    "IpCode": {
+      "title": "IP Code",
+      "description": "Admin-managed IP code keyed by uppercase normalized code ID for single-document live verification across devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 14, "pattern": "^[A-Z0-9\\-]+$" },
+        "code": { "type": "string", "minLength": 4, "maxLength": 14, "pattern": "^[A-Z0-9\\-]+$" },
+        "countryCode": { "type": "string", "enum": ["US", "GB", "IN", "DE", "SG", "JP", "CA", "FR", "NL", "AU"] },
+        "label": { "type": "string", "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "countryCode", "label", "enabled", "createdAt", "updatedAt"]
+    },
+    "VpnEntry": {
+      "title": "VPN Entry",
+      "description": "Admin-managed VPN endpoint record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "countryCode": { "type": "string", "enum": ["US", "GB", "IN", "DE", "SG", "JP", "CA", "FR", "NL", "AU"] },
+        "countryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ipAddress": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ipCode": { "type": "string", "minLength": 4, "maxLength": 14, "pattern": "^[A-Z0-9\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "countryCode", "countryName", "city", "ipAddress", "ipCode", "enabled", "createdAt"]
+    },
+    "ConnectionRequest": {
+      "title": "Connection Request",
+      "description": "Customer submission log recorded when attempting to connect via the portal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "countryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "redeemCode": { "type": "string", "maxLength": 64 },
+        "redeemValidation": { "type": "string", "enum": ["Valid", "Invalid", "Disabled", "None"] },
+        "ipCode": { "type": "string", "maxLength": 32 },
+        "ipCodeValidation": { "type": "string", "enum": ["Valid", "Invalid", "Disabled", "None"] },
+        "requestedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Connected", "Rejected", "Approved", "Flagged"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "countryName", "ipAddress", "redeemCode", "redeemValidation", "ipCode", "ipCodeValidation", "requestedAt", "status", "createdAt"]
+    },
+    "PaymentSettings": {
+      "title": "Payment Settings",
+      "description": "Singleton shared payment QR configuration, service fee, and editable instructions.",
+      "type": "object",
+      "properties": {
+        "qrImageDataUrl": { "type": "string", "maxLength": 750000 },
+        "qrFileName": { "type": "string", "maxLength": 255 },
+        "qrSource": { "type": "string", "enum": ["none", "upload", "url"] },
+        "paymentEnabled": { "type": "boolean" },
+        "serviceFee": { "type": "number" },
+        "englishInstructionsHeading": { "type": "string", "maxLength": 120 },
+        "englishInstructionsBody": { "type": "string", "maxLength": 600 },
+        "hinglishInstructionsHeading": { "type": "string", "maxLength": 120 },
+        "hinglishInstructionsBody": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["qrFileName", "qrSource", "paymentEnabled", "serviceFee", "englishInstructionsHeading", "englishInstructionsBody", "hinglishInstructionsHeading", "hinglishInstructionsBody", "updatedAt", "serverUpdatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "Payment Request",
+      "description": "Admin-reviewed payment verification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "countryCode": { "type": "string", "enum": ["US", "GB", "IN", "DE", "SG", "JP", "CA", "FR", "NL", "AU"] },
+        "countryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ipAddress": { "type": "string", "maxLength": 64 },
+        "redeemCode": { "type": "string", "maxLength": 64 },
+        "ipCode": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "number" },
+        "referenceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Pending", "PAID", "Rejected"] },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "auditLog": { "type": "array" }
+      },
+      "required": ["id", "orderId", "countryCode", "countryName", "ipAddress", "redeemCode", "ipCode", "amount", "referenceId", "status", "createdAt", "updatedAt", "auditLog"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Authorized admin accounts for role-based access control."
+    },
+    "/redeemCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Shared redeem codes keyed by uppercase code for single-doc cross-device verification."
+    },
+    "/ipCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/IpCode" },
+      "description": "Shared IP codes keyed by uppercase code for single-doc cross-device verification."
+    },
+    "/vpnEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/VpnEntry" },
+      "description": "Admin-managed VPN endpoint entries."
+    },
+    "/connectionRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ConnectionRequest" },
+      "description": "Customer portal connection attempt logs."
+    },
+    "/paymentSettings/{settingsId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Singleton document /paymentSettings/default containing shared QR, fee, and instructions."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Payment verification requests managed by admins."
+    }
+  }
+}

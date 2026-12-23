@@ -4,6 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   AdminAccount,
   CodeValidationBadge,
@@ -26,24 +27,49 @@ import {
   VpnEntry,
 } from './types/vpn';
 import { DEMO_COUNTRIES } from './data/countries';
+import { isValidIpAddress } from './data/redeemCodes';
+import { DEFAULT_PAYMENT_SETTINGS } from './utils/storage';
+import { auth } from './lib/firebase';
 import {
-  isRedeemCodeExpired,
-  isValidIpAddress,
-  validateDemoRedeemCode,
-  validateManagedIpCode,
-} from './data/redeemCodes';
-import {
-  ensureDefaultAdminAccounts,
-  loadPaymentSettings,
-  loadStoredArray,
-  saveStoredValue,
-  STORAGE_KEYS,
-} from './utils/storage';
+  bulkSaveRedeemCodesToDb,
+  checkUserAdminRecord,
+  deleteAdminAccountFromDb,
+  deleteConnectionRequestFromDb,
+  deleteIpCodeFromDb,
+  deleteRedeemCodeFromDb,
+  deleteVpnEntryFromDb,
+  isValidIpCodeId,
+  isValidRedeemCodeId,
+  logConnectionRequestToDb,
+  normalizeIpCodeId,
+  normalizeRedeemCodeId,
+  saveAdminAccountToDb,
+  saveIpCodeToDb,
+  savePaymentSettingsToDb,
+  saveRedeemCodeToDb,
+  saveVpnEntryToDb,
+  subscribeAdminCollections,
+  subscribeIpCodeFromDb,
+  subscribePaymentSettingsFromDb,
+  subscribeRedeemCodeFromDb,
+  toggleIpCodeInDb,
+  toggleRedeemCodeInDb,
+  updateConnectionRequestStatusInDb,
+  updateIpCodeInDb,
+  updatePaymentRequestInDb,
+  updateRedeemCodeInDb,
+  updateVpnEntryInDb,
+  verifyIpCodeFromDb,
+  verifyRedeemCodeFromDb,
+} from './lib/firestoreSync';
 import { IndoVpnCard } from './components/IndoVpnCard';
 import { PaymentScreen } from './components/PaymentScreen';
 import { ToastContainer } from './components/ToastContainer';
 import { AdminLogin } from './components/AdminLogin';
 import { AdminDashboard } from './components/AdminDashboard';
+
+const LAST_REDEEM_KEY = 'indoxdpro_last_redeem_input_v1';
+const LAST_IP_CODE_KEY = 'indoxdpro_last_ip_code_v1';
 
 const INITIAL_REDEEM: RedeemResult = {
   status: 'none',
@@ -74,33 +100,45 @@ function formatRequestTimestamp(): string {
   })}`;
 }
 
+function readPersistedInput(key: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writePersistedInput(key: string, value: string): void {
+  try {
+    const trimmed = value.trim().toUpperCase();
+    if (trimmed) {
+      window.localStorage.setItem(key, trimmed);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota errors for optional input convenience
+  }
+}
+
 export default function App() {
-  // Screen navigation & demo admin session state (strictly in React memory)
+  // Screen navigation & Firebase-verified admin session state
   const [screenMode, setScreenMode] = useState<ScreenMode>('site');
+  const [authReady, setAuthReady] = useState(false);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
 
-  // Admin-managed registries loaded strictly from storage (start completely empty)
-  const [vpnEntries, setVpnEntries] = useState<VpnEntry[]>(() =>
-    loadStoredArray<VpnEntry>(STORAGE_KEYS.vpnEntries)
-  );
-  const [redeemCodes, setRedeemCodes] = useState<ManagedRedeemCode[]>(() =>
-    loadStoredArray<ManagedRedeemCode>(STORAGE_KEYS.redeemCodes)
-  );
-  const [ipCodes, setIpCodes] = useState<ManagedIpCode[]>(() =>
-    loadStoredArray<ManagedIpCode>(STORAGE_KEYS.ipCodes)
-  );
-  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>(() =>
-    ensureDefaultAdminAccounts()
-  );
+  // Admin-managed registries synced directly from Firestore
+  const [vpnEntries, setVpnEntries] = useState<VpnEntry[]>([]);
+  const [redeemCodes, setRedeemCodes] = useState<ManagedRedeemCode[]>([]);
+  const [ipCodes, setIpCodes] = useState<ManagedIpCode[]>([]);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [connectionRequests, setConnectionRequests] = useState<
     ConnectionRequest[]
-  >(() => loadStoredArray<ConnectionRequest>(STORAGE_KEYS.requests));
-  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>(() =>
-    loadPaymentSettings()
+  >([]);
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>(
+    DEFAULT_PAYMENT_SETTINGS
   );
-  const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>(() =>
-    loadStoredArray<PaymentRequest>(STORAGE_KEYS.paymentRequests)
-  );
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
   const [activeOrder, setActiveOrder] = useState<{
     orderId: string;
     country: CountryNode;
@@ -109,17 +147,21 @@ export default function App() {
     ipCode: string;
   } | null>(null);
 
-  // Demo configuration state (strictly in React memory; never written to localStorage)
+  // Customer form inputs (persisted text only; verification is ALWAYS live from Firestore)
   const [selectedCountry, setSelectedCountry] = useState<CountryNode | null>(
     null
   );
   const [ipAddress, setIpAddress] = useState<string>('');
-  const [ipCode, setIpCode] = useState<string>('');
+  const [ipCode, setIpCode] = useState<string>(() =>
+    readPersistedInput(LAST_IP_CODE_KEY)
+  );
   const [ipCodeResult, setIpCodeResult] = useState<IpCodeResult>(
     INITIAL_IP_CODE_RESULT
   );
   const [isValidatingIpCode, setIsValidatingIpCode] = useState<boolean>(false);
-  const [redeemInput, setRedeemInput] = useState<string>('');
+  const [redeemInput, setRedeemInput] = useState<string>(() =>
+    readPersistedInput(LAST_REDEEM_KEY)
+  );
   const [redeemResult, setRedeemResult] = useState<RedeemResult>(INITIAL_REDEEM);
   const [isValidatingRedeem, setIsValidatingRedeem] = useState<boolean>(false);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -133,17 +175,16 @@ export default function App() {
   // UX feedback state
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Refs for cleanup of async timers
+  // Refs for cleanup of async timers & preventing race conditions
   const connectTimersRef = useRef<number[]>([]);
   const toastTimersRef = useRef<Record<string, number>>({});
   const redeemDebounceRef = useRef<number | null>(null);
-  const redeemCheckTimerRef = useRef<number | null>(null);
+  const redeemRequestTokenRef = useRef(0);
   const lastValidatedRedeemRef = useRef<string>('');
-  const inFlightRedeemRef = useRef<string>('');
   const ipDebounceRef = useRef<number | null>(null);
-  const ipCheckTimerRef = useRef<number | null>(null);
+  const ipRequestTokenRef = useRef(0);
   const lastValidatedIpRef = useRef<string>('');
-  const inFlightIpRef = useRef<string>('');
+  const isConnectingRef = useRef(false);
 
   const clearConnectTimers = useCallback(() => {
     connectTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -171,26 +212,68 @@ export default function App() {
     [dismissToast]
   );
 
-  const commitStoredArray = useCallback(
-    <T,>(
-      storageKey: string,
-      next: T[],
-      setter: React.Dispatch<React.SetStateAction<T[]>>
-    ): boolean => {
-      const result = saveStoredValue(storageKey, next);
-      if (!result.ok) {
+  // Live single-doc sync of Payment Settings (QR image/URL, fee, instructions) across ALL devices
+  useEffect(() => {
+    const unsubscribe = subscribePaymentSettingsFromDb((next) => {
+      setPaymentSettings(next);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Firebase Auth readiness gate for Admin Panel access
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user || !user.emailVerified) {
+        setCurrentAdmin(null);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const account = await checkUserAdminRecord(
+          user.uid,
+          user.email,
+          user.emailVerified
+        );
+        setCurrentAdmin(account && account.active ? account : null);
+      } catch {
+        setCurrentAdmin(null);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Subscribe to Admin collections ONLY when authenticated as an active admin
+  const adminUid = currentAdmin?.id ?? null;
+  useEffect(() => {
+    if (!authReady || !adminUid) {
+      setVpnEntries([]);
+      setRedeemCodes([]);
+      setIpCodes([]);
+      setAdminAccounts([]);
+      setConnectionRequests([]);
+      setPaymentRequests([]);
+      return;
+    }
+
+    const unsubscribe = subscribeAdminCollections({
+      onRedeemCodes: setRedeemCodes,
+      onIpCodes: setIpCodes,
+      onVpnEntries: setVpnEntries,
+      onConnectionRequests: setConnectionRequests,
+      onAdmins: setAdminAccounts,
+      onPaymentRequests: setPaymentRequests,
+      onError: () => {
         addToast(
           'error',
-          'Save failed',
-          result.error || 'Could not persist changes to browser storage.'
+          'Database sync issue',
+          'Unable to sync admin data from the shared database.'
         );
-        return false;
-      }
-      setter(next);
-      return true;
-    },
-    [addToast]
-  );
+      },
+    });
+    return unsubscribe;
+  }, [addToast, adminUid, authReady]);
 
   // Cleanup all timers on unmount
   useEffect(() => {
@@ -199,14 +282,8 @@ export default function App() {
       if (redeemDebounceRef.current) {
         window.clearTimeout(redeemDebounceRef.current);
       }
-      if (redeemCheckTimerRef.current) {
-        window.clearTimeout(redeemCheckTimerRef.current);
-      }
       if (ipDebounceRef.current) {
         window.clearTimeout(ipDebounceRef.current);
-      }
-      if (ipCheckTimerRef.current) {
-        window.clearTimeout(ipCheckTimerRef.current);
       }
       Object.values(toastTimersRef.current).forEach((timer) =>
         window.clearTimeout(timer)
@@ -254,71 +331,67 @@ export default function App() {
     [errors.ipAddress, status]
   );
 
-  const runIpCodeValidation = useCallback(
-    (rawValue: string) => {
-      const normalized = rawValue.trim().toUpperCase();
-      if (!normalized) {
+  // ------------------------------------------------------------------
+  // Real-Time Firestore IP Code Verification (Cross-Device)
+  // ------------------------------------------------------------------
+  const runIpCodeValidation = useCallback(async (rawValue: string) => {
+    const normalized = normalizeIpCodeId(rawValue);
+    if (!normalized) {
+      ipRequestTokenRef.current += 1;
+      setIsValidatingIpCode(false);
+      lastValidatedIpRef.current = '';
+      setIpCodeResult(INITIAL_IP_CODE_RESULT);
+      return;
+    }
+
+    const token = ++ipRequestTokenRef.current;
+    setIsValidatingIpCode(true);
+
+    try {
+      const check = await verifyIpCodeFromDb(normalized);
+      if (ipRequestTokenRef.current !== token) return;
+      lastValidatedIpRef.current = normalized;
+
+      if (check.valid && check.matched) {
+        setIpCodeResult({
+          status: 'valid',
+          code: check.matched.code,
+          message: '',
+        });
+        setErrors((prev) => ({ ...prev, ipCode: undefined }));
+      } else {
+        setIpCodeResult({
+          status: 'invalid',
+          code: normalized,
+          message: check.error || 'Invalid or inactive IP code.',
+        });
+      }
+    } catch {
+      if (ipRequestTokenRef.current !== token) return;
+      setIpCodeResult({
+        status: 'invalid',
+        code: normalized,
+        message: 'Could not verify IP code right now. Please try again.',
+      });
+    } finally {
+      if (ipRequestTokenRef.current === token) {
         setIsValidatingIpCode(false);
-        inFlightIpRef.current = '';
-        lastValidatedIpRef.current = '';
-        setIpCodeResult(INITIAL_IP_CODE_RESULT);
-        return;
       }
-
-      if (
-        inFlightIpRef.current === normalized ||
-        lastValidatedIpRef.current === normalized
-      ) {
-        return;
-      }
-
-      if (ipCheckTimerRef.current) {
-        window.clearTimeout(ipCheckTimerRef.current);
-      }
-
-      inFlightIpRef.current = normalized;
-      setIsValidatingIpCode(true);
-
-      ipCheckTimerRef.current = window.setTimeout(() => {
-        const check = validateManagedIpCode(normalized, ipCodes);
-        inFlightIpRef.current = '';
-        lastValidatedIpRef.current = normalized;
-        setIsValidatingIpCode(false);
-
-        if (check.valid && check.matched) {
-          setIpCodeResult({
-            status: 'valid',
-            code: check.matched.code,
-            message: '',
-          });
-          setErrors((prev) => ({ ...prev, ipCode: undefined }));
-        } else {
-          setIpCodeResult({
-            status: 'invalid',
-            code: normalized,
-            message: check.error || 'Invalid or inactive IP code.',
-          });
-        }
-      }, 260);
-    },
-    [ipCodes]
-  );
+    }
+  }, []);
 
   const handleChangeIpCode = useCallback(
     (value: string) => {
       setIpCode(value);
-      const normalized = value.trim().toUpperCase();
+      writePersistedInput(LAST_IP_CODE_KEY, value);
+      const normalized = normalizeIpCodeId(value);
 
       if (ipDebounceRef.current) {
         window.clearTimeout(ipDebounceRef.current);
         ipDebounceRef.current = null;
       }
-      if (ipCheckTimerRef.current) {
-        window.clearTimeout(ipCheckTimerRef.current);
-        ipCheckTimerRef.current = null;
-        inFlightIpRef.current = '';
-        setIsValidatingIpCode(false);
-      }
+      ipRequestTokenRef.current += 1;
+      setIsValidatingIpCode(false);
 
       if (errors.ipCode) {
         setErrors((prev) => ({ ...prev, ipCode: undefined }));
@@ -340,32 +413,48 @@ export default function App() {
 
       if (normalized.length >= 4) {
         ipDebounceRef.current = window.setTimeout(() => {
-          runIpCodeValidation(normalized);
+          void runIpCodeValidation(normalized);
         }, 420);
       }
     },
     [errors.ipCode, runIpCodeValidation, status]
   );
 
-  // Immediately revalidate a verified IP code if admin disables, edits, or deletes it
+  // Live single-document listener for the entered IP code (instant cross-device sync!)
+  const normalizedIpForSub = normalizeIpCodeId(ipCode);
   useEffect(() => {
-    if (ipCodeResult.status !== 'valid' || !ipCodeResult.code) return;
-    const latest = validateManagedIpCode(ipCodeResult.code, ipCodes);
-    if (!latest.valid) {
-      setIpCodeResult({
-        status: 'invalid',
-        code: ipCodeResult.code,
-        message: latest.error || 'This IP code is no longer active.',
-      });
+    if (!isValidIpCodeId(normalizedIpForSub)) return;
+    if (ipCodeResult.status !== 'valid' && lastValidatedIpRef.current !== normalizedIpForSub) {
+      return;
     }
-  }, [ipCodeResult, ipCodes]);
+    const unsub = subscribeIpCodeFromDb(normalizedIpForSub, (check) => {
+      if (check.valid && check.matched) {
+        setIpCodeResult({
+          status: 'valid',
+          code: check.matched.code,
+          message: '',
+        });
+        setErrors((prev) => ({ ...prev, ipCode: undefined }));
+      } else {
+        setIpCodeResult({
+          status: 'invalid',
+          code: normalizedIpForSub,
+          message: check.error || 'This IP code is no longer active.',
+        });
+      }
+    });
+    return unsub;
+  }, [ipCodeResult.status, normalizedIpForSub]);
 
+  // ------------------------------------------------------------------
+  // Real-Time Firestore Redeem Code Verification (Cross-Device)
+  // ------------------------------------------------------------------
   const runRedeemValidation = useCallback(
-    (rawValue: string, showToast: boolean) => {
-      const normalized = rawValue.trim().toUpperCase();
+    async (rawValue: string, showToast: boolean) => {
+      const normalized = normalizeRedeemCodeId(rawValue);
       if (!normalized) {
+        redeemRequestTokenRef.current += 1;
         setIsValidatingRedeem(false);
-        inFlightRedeemRef.current = '';
         lastValidatedRedeemRef.current = '';
         setRedeemResult(INITIAL_REDEEM);
         if (showToast) {
@@ -378,31 +467,18 @@ export default function App() {
         return;
       }
 
-      // Prevent duplicate concurrent validation requests for the same code
-      if (inFlightRedeemRef.current === normalized) {
-        return;
-      }
-      // Skip duplicate automatic validation if already validated unchanged
-      if (!showToast && lastValidatedRedeemRef.current === normalized) {
-        return;
-      }
-
-      if (redeemCheckTimerRef.current) {
-        window.clearTimeout(redeemCheckTimerRef.current);
-      }
-
-      inFlightRedeemRef.current = normalized;
+      const token = ++redeemRequestTokenRef.current;
       setIsValidatingRedeem(true);
 
-      redeemCheckTimerRef.current = window.setTimeout(() => {
-        const result = validateDemoRedeemCode(normalized, redeemCodes);
-        inFlightRedeemRef.current = '';
+      try {
+        const result = await verifyRedeemCodeFromDb(normalized);
+        if (redeemRequestTokenRef.current !== token) return;
         lastValidatedRedeemRef.current = normalized;
-        setIsValidatingRedeem(false);
         setRedeemResult(result);
 
         if (result.status === 'valid') {
           setRedeemInput(result.code);
+          writePersistedInput(LAST_REDEEM_KEY, result.code);
           if (showToast) {
             addToast(
               'success',
@@ -413,26 +489,39 @@ export default function App() {
         } else if (showToast) {
           addToast('error', 'Redeem code invalid', result.message);
         }
-      }, 280);
+      } catch {
+        if (redeemRequestTokenRef.current !== token) return;
+        const fail: RedeemResult = {
+          status: 'invalid',
+          code: normalized,
+          tierLabel: 'Error',
+          message: 'Could not verify redeem code right now. Please try again.',
+        };
+        setRedeemResult(fail);
+        if (showToast) {
+          addToast('error', 'Verification failed', fail.message);
+        }
+      } finally {
+        if (redeemRequestTokenRef.current === token) {
+          setIsValidatingRedeem(false);
+        }
+      }
     },
-    [addToast, redeemCodes]
+    [addToast]
   );
 
   const handleChangeRedeemInput = useCallback(
     (value: string) => {
       setRedeemInput(value);
-      const normalized = value.trim().toUpperCase();
+      writePersistedInput(LAST_REDEEM_KEY, value);
+      const normalized = normalizeRedeemCodeId(value);
 
       if (redeemDebounceRef.current) {
         window.clearTimeout(redeemDebounceRef.current);
         redeemDebounceRef.current = null;
       }
-      if (redeemCheckTimerRef.current) {
-        window.clearTimeout(redeemCheckTimerRef.current);
-        redeemCheckTimerRef.current = null;
-        inFlightRedeemRef.current = '';
-        setIsValidatingRedeem(false);
-      }
+      redeemRequestTokenRef.current += 1;
+      setIsValidatingRedeem(false);
 
       if (!normalized) {
         lastValidatedRedeemRef.current = '';
@@ -446,88 +535,60 @@ export default function App() {
 
       if (normalized.length >= 3) {
         redeemDebounceRef.current = window.setTimeout(() => {
-          runRedeemValidation(normalized, false);
+          void runRedeemValidation(normalized, false);
         }, 420);
       }
     },
     [runRedeemValidation]
   );
 
-  // Immediately revalidate an applied redeem code if admin disables, edits, expires, or deletes it
+  // Live single-document listener for the entered Redeem Code (instant cross-device sync!)
+  const normalizedRedeemForSub = normalizeRedeemCodeId(redeemInput);
   useEffect(() => {
-    if (redeemResult.status !== 'valid' || !redeemResult.code) return;
-    const latest = validateDemoRedeemCode(redeemResult.code, redeemCodes);
+    if (!isValidRedeemCodeId(normalizedRedeemForSub)) return;
     if (
-      latest.status !== redeemResult.status ||
-      latest.tierLabel !== redeemResult.tierLabel ||
-      latest.balance !== redeemResult.balance ||
-      latest.message !== redeemResult.message
+      redeemResult.status !== 'valid' &&
+      lastValidatedRedeemRef.current !== normalizedRedeemForSub
     ) {
-      setRedeemResult(latest);
+      return;
     }
-  }, [redeemCodes, redeemResult]);
+    const unsub = subscribeRedeemCodeFromDb(
+      normalizedRedeemForSub,
+      (latest) => {
+        setRedeemResult(latest);
+      }
+    );
+    return unsub;
+  }, [normalizedRedeemForSub, redeemResult.status]);
+
+  // Re-verify persisted codes immediately against Firestore on page load/refresh
+  const didInitialReverifyRef = useRef(false);
+  useEffect(() => {
+    if (didInitialReverifyRef.current) return;
+    didInitialReverifyRef.current = true;
+    const savedRedeem = readPersistedInput(LAST_REDEEM_KEY);
+    const savedIp = readPersistedInput(LAST_IP_CODE_KEY);
+    if (savedRedeem && isValidRedeemCodeId(savedRedeem)) {
+      void runRedeemValidation(savedRedeem, false);
+    }
+    if (savedIp && isValidIpCodeId(savedIp)) {
+      void runIpCodeValidation(savedIp);
+    }
+  }, [runIpCodeValidation, runRedeemValidation]);
 
   const handleApplyRedeem = useCallback(() => {
     if (redeemDebounceRef.current) {
       window.clearTimeout(redeemDebounceRef.current);
       redeemDebounceRef.current = null;
     }
-    runRedeemValidation(redeemInput, true);
+    void runRedeemValidation(redeemInput, true);
   }, [redeemInput, runRedeemValidation]);
 
-  const validateBeforeConnect = useCallback((): boolean => {
-    const nextErrors: FormErrors = {};
-
-    if (!selectedCountry) {
-      nextErrors.country = 'Please select a country before connecting.';
-    }
-
-    const trimmedIp = ipAddress.trim();
-    if (!trimmedIp) {
-      nextErrors.ipAddress = 'IP address is required to connect.';
-    } else if (!isValidIpAddress(trimmedIp)) {
-      nextErrors.ipAddress = 'Enter a valid IPv4 or IPv6 address.';
-    }
-
-    // Validate redeem code live against Admin Panel config when entered
-    const trimmedRedeem = redeemInput.trim();
-    if (trimmedRedeem) {
-      const redeemCheck = validateDemoRedeemCode(trimmedRedeem, redeemCodes);
-      lastValidatedRedeemRef.current = trimmedRedeem.toUpperCase();
-      setRedeemResult(redeemCheck);
-      if (redeemCheck.status !== 'valid') {
-        nextErrors.redeemCode = redeemCheck.message;
-      }
-    } else if (redeemResult.status === 'invalid') {
-      lastValidatedRedeemRef.current = '';
-      setRedeemResult(INITIAL_REDEEM);
-    }
-
-    const normalizedIpCode = ipCode.trim().toUpperCase();
-    const ipCodeCheck = validateManagedIpCode(normalizedIpCode, ipCodes);
-    if (!ipCodeCheck.valid) {
-      nextErrors.ipCode = ipCodeCheck.error;
-      setIpCodeResult({
-        status: 'invalid',
-        code: normalizedIpCode,
-        message: ipCodeCheck.error || 'Invalid IP code.',
-      });
-      lastValidatedIpRef.current = normalizedIpCode;
-    } else if (ipCodeCheck.matched) {
-      setIpCodeResult({
-        status: 'valid',
-        code: ipCodeCheck.matched.code,
-        message: '',
-      });
-      lastValidatedIpRef.current = ipCodeCheck.matched.code;
-    }
-
-    setErrors(nextErrors);
-    return Object.keys(nextErrors).length === 0;
-  }, [ipAddress, ipCode, ipCodes, redeemCodes, redeemInput, redeemResult.status, selectedCountry]);
-
+  // ------------------------------------------------------------------
+  // Primary CONNECT VPN Action (re-verifies live against Firestore)
+  // ------------------------------------------------------------------
   const handlePrimaryConnectionAction = useCallback(() => {
-    if (status === 'connecting') return;
+    if (status === 'connecting' || isConnectingRef.current) return;
 
     if (status === 'connected') {
       clearConnectTimers();
@@ -543,104 +604,130 @@ export default function App() {
       return;
     }
 
-    const evaluateValidationBadges = (): {
-      redeemBadge: CodeValidationBadge;
-      ipCodeBadge: CodeValidationBadge;
-    } => {
-      const trimmedRedeem = redeemInput.trim().toUpperCase();
-      let redeemBadge: CodeValidationBadge = 'None';
-      if (trimmedRedeem) {
-        const matchedRedeem = redeemCodes.find(
-          (c) => c.code.trim().toUpperCase() === trimmedRedeem
+    isConnectingRef.current = true;
+    void (async () => {
+      try {
+        const nextErrors: FormErrors = {};
+        if (!selectedCountry) {
+          nextErrors.country = 'Please select a country before connecting.';
+        }
+
+        const trimmedIp = ipAddress.trim();
+        if (!trimmedIp) {
+          nextErrors.ipAddress = 'IP address is required to connect.';
+        } else if (!isValidIpAddress(trimmedIp)) {
+          nextErrors.ipAddress = 'Enter a valid IPv4 or IPv6 address.';
+        }
+
+        const trimmedRedeem = normalizeRedeemCodeId(redeemInput);
+        let redeemBadge: CodeValidationBadge = 'None';
+        if (trimmedRedeem) {
+          setIsValidatingRedeem(true);
+          const redeemCheck = await verifyRedeemCodeFromDb(trimmedRedeem);
+          setIsValidatingRedeem(false);
+          lastValidatedRedeemRef.current = trimmedRedeem;
+          setRedeemResult(redeemCheck);
+          if (redeemCheck.status === 'valid') {
+            redeemBadge = 'Valid';
+          } else {
+            redeemBadge =
+              redeemCheck.tierLabel === 'Code Disabled'
+                ? 'Disabled'
+                : 'Invalid';
+            nextErrors.redeemCode = redeemCheck.message;
+          }
+        } else if (redeemResult.status === 'invalid') {
+          lastValidatedRedeemRef.current = '';
+          setRedeemResult(INITIAL_REDEEM);
+        }
+
+        const normalizedIp = normalizeIpCodeId(ipCode);
+        setIsValidatingIpCode(true);
+        const ipCheck = await verifyIpCodeFromDb(normalizedIp);
+        setIsValidatingIpCode(false);
+        let ipCodeBadge: CodeValidationBadge = 'Invalid';
+        if (!ipCheck.valid) {
+          ipCodeBadge = ipCheck.error?.toLowerCase().includes('disabled')
+            ? 'Disabled'
+            : 'Invalid';
+          nextErrors.ipCode = ipCheck.error;
+          setIpCodeResult({
+            status: 'invalid',
+            code: normalizedIp,
+            message: ipCheck.error || 'Invalid IP code.',
+          });
+          lastValidatedIpRef.current = normalizedIp;
+        } else if (ipCheck.matched) {
+          ipCodeBadge = 'Valid';
+          setIpCodeResult({
+            status: 'valid',
+            code: ipCheck.matched.code,
+            message: '',
+          });
+          lastValidatedIpRef.current = ipCheck.matched.code;
+        }
+
+        setErrors(nextErrors);
+        const isValidSubmission = Object.keys(nextErrors).length === 0;
+
+        // Log submission to shared Firestore Connection Requests
+        const newRequest: ConnectionRequest = {
+          id: `req-${createId()}`,
+          countryCode: selectedCountry ? selectedCountry.code : null,
+          countryName: selectedCountry ? selectedCountry.name : 'Not Selected',
+          ipAddress: trimmedIp,
+          redeemCode: trimmedRedeem,
+          redeemValidation: redeemBadge,
+          ipCode: normalizedIp,
+          ipCodeValidation: ipCodeBadge,
+          requestedAt: formatRequestTimestamp(),
+          status: isValidSubmission && selectedCountry ? 'Connected' : 'Rejected',
+        };
+        void logConnectionRequestToDb(newRequest);
+
+        if (!isValidSubmission || !selectedCountry) {
+          addToast(
+            'error',
+            'Check your configuration',
+            'Complete all required fields with valid active codes.'
+          );
+          return;
+        }
+
+        const orderId = `INDX-${Date.now().toString(36).toUpperCase()}-${Math.random()
+          .toString(36)
+          .slice(2, 6)
+          .toUpperCase()}`;
+
+        setActiveOrder({
+          orderId,
+          country: selectedCountry,
+          ipAddress: trimmedIp,
+          redeemCode: trimmedRedeem,
+          ipCode: normalizedIp,
+        });
+      } catch {
+        setIsValidatingRedeem(false);
+        setIsValidatingIpCode(false);
+        addToast(
+          'error',
+          'Verification error',
+          'Unable to reach the verification database. Please try again.'
         );
-        if (!matchedRedeem) redeemBadge = 'Invalid';
-        else if (!matchedRedeem.enabled) redeemBadge = 'Disabled';
-        else if (isRedeemCodeExpired(matchedRedeem.expiryDate))
-          redeemBadge = 'Invalid';
-        else redeemBadge = 'Valid';
+      } finally {
+        isConnectingRef.current = false;
       }
-
-      const trimmedIpCode = ipCode.trim().toUpperCase();
-      let ipCodeBadge: CodeValidationBadge = 'Invalid';
-      const matchedIp = ipCodes.find(
-        (c) => c.code.trim().toUpperCase() === trimmedIpCode
-      );
-      if (matchedIp) {
-        ipCodeBadge = matchedIp.enabled ? 'Valid' : 'Disabled';
-      }
-
-      return { redeemBadge, ipCodeBadge };
-    };
-
-    const isValidSubmission = validateBeforeConnect();
-    const { redeemBadge, ipCodeBadge } = evaluateValidationBadges();
-
-    // Always capture real customer submission in Connection Requests
-    const newRequest: ConnectionRequest = {
-      id: `req-${createId()}`,
-      countryCode: selectedCountry ? selectedCountry.code : null,
-      countryName: selectedCountry ? selectedCountry.name : 'Not Selected',
-      ipAddress: ipAddress.trim(),
-      redeemCode: redeemInput.trim().toUpperCase(),
-      redeemValidation: redeemBadge,
-      ipCode: ipCode.trim().toUpperCase(),
-      ipCodeValidation: ipCodeBadge,
-      requestedAt: formatRequestTimestamp(),
-      status: isValidSubmission && selectedCountry ? 'Connected' : 'Rejected',
-    };
-    const nextRequests = [newRequest, ...connectionRequests];
-    if (saveStoredValue(STORAGE_KEYS.requests, nextRequests).ok) {
-      setConnectionRequests(nextRequests);
-    }
-
-    if (!isValidSubmission || !selectedCountry) {
-      addToast(
-        'error',
-        'Check your configuration',
-        'Complete all required demo fields with valid values.'
-      );
-      return;
-    }
-
-    // Track actual redeem code usage when configuration passes validation
-    if (redeemBadge === 'Valid') {
-      const upperRedeem = redeemInput.trim().toUpperCase();
-      const nextCodes = redeemCodes.map((item) =>
-        item.code.trim().toUpperCase() === upperRedeem
-          ? { ...item, used: true, usedCount: item.usedCount + 1 }
-          : item
-      );
-      if (saveStoredValue(STORAGE_KEYS.redeemCodes, nextCodes).ok) {
-        setRedeemCodes(nextCodes);
-      }
-    }
-
-    // Open Payment Screen before proceeding to simulated tunnel state
-    const orderId = `INDX-${Date.now().toString(36).toUpperCase()}-${Math.random()
-      .toString(36)
-      .slice(2, 6)
-      .toUpperCase()}`;
-
-    setActiveOrder({
-      orderId,
-      country: selectedCountry,
-      ipAddress: ipAddress.trim(),
-      redeemCode: redeemInput.trim().toUpperCase(),
-      ipCode: ipCode.trim().toUpperCase(),
-    });
+    })();
   }, [
     addToast,
     clearConnectTimers,
-    connectionRequests,
     durationSeconds,
     ipAddress,
     ipCode,
-    ipCodes,
-    redeemCodes,
     redeemInput,
+    redeemResult.status,
     selectedCountry,
     status,
-    validateBeforeConnect,
   ]);
 
   const handleBrandClick = useCallback(() => {
@@ -658,139 +745,149 @@ export default function App() {
       addToast(
         'success',
         `Welcome, ${admin.username}`,
-        'Changes made here immediately update VPN portal validation.'
+        'All changes sync in real time across every device.'
       );
     },
     [addToast]
   );
 
-  const handleSetupFirstAdmin = useCallback(
-    (account: AdminAccount) => {
-      if (!commitStoredArray(STORAGE_KEYS.admins, [account], setAdminAccounts)) {
-        return;
-      }
-      setCurrentAdmin(account);
-      setScreenMode('admin-dashboard');
-      addToast(
-        'success',
-        'Admin account created',
-        `Signed in as ${account.username} (${account.adminId}).`
-      );
-    },
-    [addToast, commitStoredArray]
-  );
-
-  const handleAdminLogout = useCallback(() => {
+  const handleAdminLogout = useCallback(async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore sign-out error
+    }
     setCurrentAdmin(null);
     setScreenMode('site');
     addToast('info', 'Signed out', 'Returned to the customer portal.');
   }, [addToast]);
 
-  // Admin VPN Entry CRUD handlers
+  // ------------------------------------------------------------------
+  // Admin VPN Entry CRUD (Firestore)
+  // ------------------------------------------------------------------
   const handleAddVpnEntry = useCallback(
     (entry: Omit<VpnEntry, 'id' | 'createdAt'>, alsoSaveIpCode: boolean) => {
       const created: VpnEntry = {
         ...entry,
+        ipCode: normalizeIpCodeId(entry.ipCode),
         id: `vpn-${createId()}`,
         createdAt: todayDateString(),
       };
-      const nextEntries = [created, ...vpnEntries];
-      if (!commitStoredArray(STORAGE_KEYS.vpnEntries, nextEntries, setVpnEntries)) {
-        return;
-      }
-
-      if (alsoSaveIpCode) {
-        const upperCode = created.ipCode.trim().toUpperCase();
-        const exists = ipCodes.some(
-          (item) => item.code.trim().toUpperCase() === upperCode
-        );
-        if (!exists) {
-          const syncedIpCode: ManagedIpCode = {
-            id: `ipc-${createId()}`,
-            code: upperCode,
-            countryCode: created.countryCode,
-            label: `${created.countryName} Entry`,
-            enabled: created.enabled,
-            createdAt: todayDateString(),
-          };
-          commitStoredArray(
-            STORAGE_KEYS.ipCodes,
-            [syncedIpCode, ...ipCodes],
-            setIpCodes
+      void (async () => {
+        try {
+          await saveVpnEntryToDb(created);
+          if (alsoSaveIpCode) {
+            const upperCode = normalizeIpCodeId(created.ipCode);
+            const exists = ipCodes.some(
+              (item) => normalizeIpCodeId(item.code) === upperCode
+            );
+            if (!exists && isValidIpCodeId(upperCode)) {
+              const syncedIpCode: ManagedIpCode = {
+                id: upperCode,
+                code: upperCode,
+                countryCode: created.countryCode,
+                label: `${created.countryName} Entry`,
+                enabled: created.enabled,
+                createdAt: todayDateString(),
+              };
+              await saveIpCodeToDb(syncedIpCode);
+            }
+          }
+          addToast(
+            'success',
+            'VPN entry added',
+            `${created.countryName} (${created.ipAddress}) saved to database.`
           );
+        } catch {
+          addToast('error', 'Save failed', 'Could not save VPN entry.');
         }
-      }
-
-      addToast(
-        'success',
-        'VPN entry added',
-        `${created.countryName} (${created.ipAddress}) saved.`
-      );
+      })();
     },
-    [addToast, commitStoredArray, ipCodes, vpnEntries]
+    [addToast, ipCodes]
   );
 
   const handleUpdateVpnEntry = useCallback(
     (id: string, patch: Omit<VpnEntry, 'id' | 'createdAt'>) => {
-      const nextEntries = vpnEntries.map((item) =>
-        item.id === id ? { ...item, ...patch } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.vpnEntries, nextEntries, setVpnEntries)) {
-        return;
-      }
-      addToast(
-        'success',
-        'VPN entry updated',
-        `${patch.countryName} (${patch.ipAddress}) saved.`
-      );
+      const existing = vpnEntries.find((item) => item.id === id);
+      if (!existing) return;
+      const updated: VpnEntry = {
+        ...existing,
+        ...patch,
+        ipCode: normalizeIpCodeId(patch.ipCode),
+      };
+      void (async () => {
+        try {
+          await updateVpnEntryInDb(updated);
+          addToast(
+            'success',
+            'VPN entry updated',
+            `${updated.countryName} (${updated.ipAddress}) saved.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not update VPN entry.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, vpnEntries]
+    [addToast, vpnEntries]
   );
 
   const handleToggleVpnEntry = useCallback(
     (id: string) => {
       const target = vpnEntries.find((item) => item.id === id);
       if (!target) return;
-      const nextEntries = vpnEntries.map((item) =>
-        item.id === id ? { ...item, enabled: !item.enabled } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.vpnEntries, nextEntries, setVpnEntries)) {
-        return;
-      }
-      addToast(
-        'info',
-        target.enabled ? 'VPN entry deactivated' : 'VPN entry activated',
-        `${target.countryName} (${target.ipAddress}) updated.`
-      );
+      void (async () => {
+        try {
+          await updateVpnEntryInDb({ ...target, enabled: !target.enabled });
+          addToast(
+            'info',
+            target.enabled ? 'VPN entry deactivated' : 'VPN entry activated',
+            `${target.countryName} (${target.ipAddress}) updated.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not toggle VPN entry.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, vpnEntries]
+    [addToast, vpnEntries]
   );
 
   const handleDeleteVpnEntry = useCallback(
     (id: string) => {
       const target = vpnEntries.find((item) => item.id === id);
       if (!target) return;
-      const nextEntries = vpnEntries.filter((item) => item.id !== id);
-      if (!commitStoredArray(STORAGE_KEYS.vpnEntries, nextEntries, setVpnEntries)) {
-        return;
-      }
-      addToast(
-        'info',
-        'VPN entry deleted',
-        `${target.countryName} (${target.ipAddress}) removed.`
-      );
+      void (async () => {
+        try {
+          await deleteVpnEntryFromDb(id);
+          addToast(
+            'info',
+            'VPN entry deleted',
+            `${target.countryName} (${target.ipAddress}) removed.`
+          );
+        } catch {
+          addToast('error', 'Delete failed', 'Could not delete VPN entry.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, vpnEntries]
+    [addToast, vpnEntries]
   );
 
-  // Admin Redeem Code CRUD handlers
+  // ------------------------------------------------------------------
+  // Admin Redeem Code CRUD (Firestore)
+  // ------------------------------------------------------------------
   const handleAddRedeemCode = useCallback(
     (
       entry: Omit<ManagedRedeemCode, 'id' | 'createdAt' | 'used' | 'usedCount'>
     ): SaveResult => {
-      const normalizedCode = entry.code.trim().toUpperCase();
+      const normalizedCode = normalizeRedeemCodeId(entry.code);
+      if (!isValidRedeemCodeId(normalizedCode)) {
+        return {
+          ok: false,
+          error:
+            'Use letters, numbers, underscores, or hyphens only (max 64 characters).',
+        };
+      }
       const duplicate = redeemCodes.some(
-        (item) => item.code.trim().toUpperCase() === normalizedCode
+        (item) => normalizeRedeemCodeId(item.code) === normalizedCode
       );
       if (duplicate) {
         return {
@@ -801,25 +898,27 @@ export default function App() {
       const created: ManagedRedeemCode = {
         ...entry,
         code: normalizedCode,
-        id: `rc-${createId()}`,
+        id: normalizedCode,
         used: false,
         usedCount: 0,
         createdAt: todayDateString(),
       };
-      const nextCodes = [created, ...redeemCodes];
-      const saveResult = saveStoredValue(STORAGE_KEYS.redeemCodes, nextCodes);
-      if (!saveResult.ok) {
-        const msg =
-          saveResult.error || 'Could not persist redeem code to storage.';
-        addToast('error', 'Save failed', msg);
-        return { ok: false, error: msg };
-      }
-      setRedeemCodes(nextCodes);
-      addToast(
-        'success',
-        'Redeem code added',
-        `${created.code} is now ${created.enabled ? 'active' : 'inactive'}.`
-      );
+      void (async () => {
+        try {
+          await saveRedeemCodeToDb(created);
+          addToast(
+            'success',
+            'Redeem code added',
+            `${created.code} is now synced across all devices.`
+          );
+        } catch {
+          addToast(
+            'error',
+            'Save failed',
+            'Could not save redeem code to the shared database.'
+          );
+        }
+      })();
       return { ok: true };
     },
     [addToast, redeemCodes]
@@ -832,31 +931,36 @@ export default function App() {
         'id' | 'createdAt' | 'used' | 'usedCount'
       >[]
     ): SaveResult => {
-      const created: ManagedRedeemCode[] = entries.map((entry, idx) => ({
-        ...entry,
-        code: entry.code.trim().toUpperCase(),
-        id: `rc-${createId()}-${idx}`,
-        used: false,
-        usedCount: 0,
-        createdAt: todayDateString(),
-      }));
-      const nextCodes = [...created, ...redeemCodes];
-      const saveResult = saveStoredValue(STORAGE_KEYS.redeemCodes, nextCodes);
-      if (!saveResult.ok) {
-        const msg =
-          saveResult.error || 'Could not persist redeem codes to storage.';
-        addToast('error', 'Save failed', msg);
-        return { ok: false, error: msg };
-      }
-      setRedeemCodes(nextCodes);
-      addToast(
-        'success',
-        `${created.length} redeem codes added`,
-        'All new codes are ready for live portal validation.'
-      );
+      const created: ManagedRedeemCode[] = entries.map((entry) => {
+        const code = normalizeRedeemCodeId(entry.code);
+        return {
+          ...entry,
+          code,
+          id: code,
+          used: false,
+          usedCount: 0,
+          createdAt: todayDateString(),
+        };
+      });
+      void (async () => {
+        try {
+          await bulkSaveRedeemCodesToDb(created);
+          addToast(
+            'success',
+            `${created.length} redeem codes added`,
+            'Synced across all devices immediately.'
+          );
+        } catch {
+          addToast(
+            'error',
+            'Bulk save failed',
+            'Could not save redeem codes to the shared database.'
+          );
+        }
+      })();
       return { ok: true };
     },
-    [addToast, redeemCodes]
+    [addToast]
   );
 
   const handleUpdateRedeemCode = useCallback(
@@ -871,10 +975,22 @@ export default function App() {
         enabled: boolean;
       }
     ): SaveResult => {
-      const normalizedCode = patch.code.trim().toUpperCase();
+      const target = redeemCodes.find((item) => item.id === id);
+      if (!target) {
+        return { ok: false, error: 'Redeem code not found.' };
+      }
+      const normalizedCode = normalizeRedeemCodeId(patch.code);
+      if (!isValidRedeemCodeId(normalizedCode)) {
+        return {
+          ok: false,
+          error:
+            'Use letters, numbers, underscores, or hyphens only (max 64 characters).',
+        };
+      }
       const duplicate = redeemCodes.some(
         (item) =>
-          item.id !== id && item.code.trim().toUpperCase() === normalizedCode
+          item.id !== id &&
+          normalizeRedeemCodeId(item.code) === normalizedCode
       );
       if (duplicate) {
         return {
@@ -882,18 +998,28 @@ export default function App() {
           error: 'Another redeem code already uses that code.',
         };
       }
-      const nextCodes = redeemCodes.map((item) =>
-        item.id === id ? { ...item, ...patch, code: normalizedCode } : item
-      );
-      const saveResult = saveStoredValue(STORAGE_KEYS.redeemCodes, nextCodes);
-      if (!saveResult.ok) {
-        const msg =
-          saveResult.error || 'Could not update redeem code in storage.';
-        addToast('error', 'Update failed', msg);
-        return { ok: false, error: msg };
-      }
-      setRedeemCodes(nextCodes);
-      addToast('success', 'Redeem code updated', `${normalizedCode} saved.`);
+      const updated: ManagedRedeemCode = {
+        ...target,
+        ...patch,
+        code: normalizedCode,
+        id: normalizedCode,
+      };
+      void (async () => {
+        try {
+          await updateRedeemCodeInDb(target.code, updated);
+          addToast(
+            'success',
+            'Redeem code updated',
+            `${normalizedCode} synced across all devices.`
+          );
+        } catch {
+          addToast(
+            'error',
+            'Update failed',
+            'Could not update redeem code in the database.'
+          );
+        }
+      })();
       return { ok: true };
     },
     [addToast, redeemCodes]
@@ -903,105 +1029,168 @@ export default function App() {
     (id: string) => {
       const target = redeemCodes.find((item) => item.id === id);
       if (!target) return;
-      const nextCodes = redeemCodes.map((item) =>
-        item.id === id ? { ...item, enabled: !item.enabled } : item
-      );
-      if (
-        !commitStoredArray(STORAGE_KEYS.redeemCodes, nextCodes, setRedeemCodes)
-      ) {
-        return;
-      }
-      addToast(
-        'info',
-        target.enabled ? 'Redeem code disabled' : 'Redeem code enabled',
-        `${target.code} updated immediately.`
-      );
+      void (async () => {
+        try {
+          await toggleRedeemCodeInDb(target.code, !target.enabled);
+          addToast(
+            'info',
+            target.enabled ? 'Redeem code disabled' : 'Redeem code enabled',
+            `${target.code} updated across all devices.`
+          );
+        } catch {
+          addToast(
+            'error',
+            'Update failed',
+            'Could not change redeem code status.'
+          );
+        }
+      })();
     },
-    [addToast, commitStoredArray, redeemCodes]
+    [addToast, redeemCodes]
   );
 
   const handleDeleteRedeemCode = useCallback(
     (id: string) => {
       const target = redeemCodes.find((item) => item.id === id);
       if (!target) return;
-      const nextCodes = redeemCodes.filter((item) => item.id !== id);
-      if (
-        !commitStoredArray(STORAGE_KEYS.redeemCodes, nextCodes, setRedeemCodes)
-      ) {
-        return;
-      }
-      addToast('info', 'Redeem code deleted', `${target.code} removed.`);
+      void (async () => {
+        try {
+          await deleteRedeemCodeFromDb(target.code);
+          addToast(
+            'info',
+            'Redeem code deleted',
+            `${target.code} removed from the shared database.`
+          );
+        } catch {
+          addToast(
+            'error',
+            'Delete failed',
+            'Could not delete redeem code.'
+          );
+        }
+      })();
     },
-    [addToast, commitStoredArray, redeemCodes]
+    [addToast, redeemCodes]
   );
 
-  // Admin IP Code CRUD handlers
+  // ------------------------------------------------------------------
+  // Admin IP Code CRUD (Firestore)
+  // ------------------------------------------------------------------
   const handleAddIpCode = useCallback(
     (entry: Omit<ManagedIpCode, 'id' | 'createdAt'>) => {
-      const created: ManagedIpCode = {
-        ...entry,
-        id: `ipc-${createId()}`,
-        createdAt: todayDateString(),
-      };
-      const nextIpCodes = [created, ...ipCodes];
-      if (!commitStoredArray(STORAGE_KEYS.ipCodes, nextIpCodes, setIpCodes)) {
+      const code = normalizeIpCodeId(entry.code);
+      if (!isValidIpCodeId(code)) {
+        addToast(
+          'error',
+          'Invalid IP code',
+          'Use 4–14 letters, numbers, or hyphens.'
+        );
         return;
       }
-      addToast(
-        'success',
-        'IP code added',
-        `${created.code} is now ${created.enabled ? 'active' : 'disabled'}.`
-      );
+      const created: ManagedIpCode = {
+        ...entry,
+        code,
+        id: code,
+        createdAt: todayDateString(),
+      };
+      void (async () => {
+        try {
+          await saveIpCodeToDb(created);
+          addToast(
+            'success',
+            'IP code added',
+            `${created.code} is now synced across all devices.`
+          );
+        } catch {
+          addToast(
+            'error',
+            'Save failed',
+            'Could not save IP code to the shared database.'
+          );
+        }
+      })();
     },
-    [addToast, commitStoredArray, ipCodes]
+    [addToast]
   );
 
   const handleUpdateIpCode = useCallback(
     (id: string, patch: Omit<ManagedIpCode, 'id' | 'createdAt'>) => {
-      const nextIpCodes = ipCodes.map((item) =>
-        item.id === id ? { ...item, ...patch } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.ipCodes, nextIpCodes, setIpCodes)) {
+      const target = ipCodes.find((item) => item.id === id);
+      if (!target) return;
+      const code = normalizeIpCodeId(patch.code);
+      if (!isValidIpCodeId(code)) {
+        addToast(
+          'error',
+          'Invalid IP code',
+          'Use 4–14 letters, numbers, or hyphens.'
+        );
         return;
       }
-      addToast('success', 'IP code updated', `${patch.code} saved.`);
+      const updated: ManagedIpCode = {
+        ...target,
+        ...patch,
+        code,
+        id: code,
+      };
+      void (async () => {
+        try {
+          await updateIpCodeInDb(target.code, updated);
+          addToast(
+            'success',
+            'IP code updated',
+            `${code} synced across all devices.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not update IP code.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, ipCodes]
+    [addToast, ipCodes]
   );
 
   const handleToggleIpCode = useCallback(
     (id: string) => {
       const target = ipCodes.find((item) => item.id === id);
       if (!target) return;
-      const nextIpCodes = ipCodes.map((item) =>
-        item.id === id ? { ...item, enabled: !item.enabled } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.ipCodes, nextIpCodes, setIpCodes)) {
-        return;
-      }
-      addToast(
-        'info',
-        target.enabled ? 'IP code disabled' : 'IP code enabled',
-        `${target.code} updated immediately.`
-      );
+      void (async () => {
+        try {
+          await toggleIpCodeInDb(target.code, !target.enabled);
+          addToast(
+            'info',
+            target.enabled ? 'IP code disabled' : 'IP code enabled',
+            `${target.code} updated across all devices.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not toggle IP code.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, ipCodes]
+    [addToast, ipCodes]
   );
 
   const handleDeleteIpCode = useCallback(
     (id: string) => {
       const target = ipCodes.find((item) => item.id === id);
       if (!target) return;
-      const nextIpCodes = ipCodes.filter((item) => item.id !== id);
-      if (!commitStoredArray(STORAGE_KEYS.ipCodes, nextIpCodes, setIpCodes)) {
-        return;
-      }
-      addToast('info', 'IP code deleted', `${target.code} removed.`);
+      void (async () => {
+        try {
+          await deleteIpCodeFromDb(target.code);
+          addToast(
+            'info',
+            'IP code deleted',
+            `${target.code} removed from the shared database.`
+          );
+        } catch {
+          addToast('error', 'Delete failed', 'Could not delete IP code.');
+        }
+      })();
     },
-    [addToast, commitStoredArray, ipCodes]
+    [addToast, ipCodes]
   );
 
-  // Admin Accounts CRUD handlers
+  // ------------------------------------------------------------------
+  // Admin Accounts CRUD (Firestore)
+  // ------------------------------------------------------------------
   const handleAddAdmin = useCallback(
     (entry: Omit<AdminAccount, 'id' | 'createdAt'>) => {
       const created: AdminAccount = {
@@ -1009,33 +1198,44 @@ export default function App() {
         id: `adm-${createId()}`,
         createdAt: todayDateString(),
       };
-      const nextAdmins = [...adminAccounts, created];
-      if (!commitStoredArray(STORAGE_KEYS.admins, nextAdmins, setAdminAccounts)) {
-        return;
-      }
-      addToast(
-        'success',
-        'Admin account added',
-        `${created.adminId} (${created.username}) created.`
-      );
+      void (async () => {
+        try {
+          await saveAdminAccountToDb(created);
+          addToast(
+            'success',
+            'Admin account added',
+            `${created.adminId} (${created.username}) saved.`
+          );
+        } catch {
+          addToast('error', 'Save failed', 'Could not add admin account.');
+        }
+      })();
     },
-    [addToast, adminAccounts, commitStoredArray]
+    [addToast]
   );
 
   const handleUpdateAdmin = useCallback(
     (id: string, patch: Omit<AdminAccount, 'id' | 'createdAt'>) => {
-      const nextAdmins = adminAccounts.map((item) =>
-        item.id === id ? { ...item, ...patch } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.admins, nextAdmins, setAdminAccounts)) {
-        return;
-      }
-      if (currentAdmin?.id === id) {
-        setCurrentAdmin((prev) => (prev ? { ...prev, ...patch } : prev));
-      }
-      addToast('success', 'Admin account updated', `${patch.username} saved.`);
+      const target = adminAccounts.find((a) => a.id === id);
+      if (!target) return;
+      const updated = { ...target, ...patch };
+      void (async () => {
+        try {
+          await saveAdminAccountToDb(updated);
+          if (currentAdmin?.id === id) {
+            setCurrentAdmin(updated);
+          }
+          addToast(
+            'success',
+            'Admin account updated',
+            `${updated.username} saved.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not update admin account.');
+        }
+      })();
     },
-    [addToast, adminAccounts, commitStoredArray, currentAdmin?.id]
+    [addToast, adminAccounts, currentAdmin?.id]
   );
 
   const handleToggleAdmin = useCallback(
@@ -1043,19 +1243,20 @@ export default function App() {
       if (currentAdmin?.id === id) return;
       const target = adminAccounts.find((a) => a.id === id);
       if (!target) return;
-      const nextAdmins = adminAccounts.map((item) =>
-        item.id === id ? { ...item, active: !item.active } : item
-      );
-      if (!commitStoredArray(STORAGE_KEYS.admins, nextAdmins, setAdminAccounts)) {
-        return;
-      }
-      addToast(
-        'info',
-        target.active ? 'Admin disabled' : 'Admin activated',
-        `${target.username} updated.`
-      );
+      void (async () => {
+        try {
+          await saveAdminAccountToDb({ ...target, active: !target.active });
+          addToast(
+            'info',
+            target.active ? 'Admin disabled' : 'Admin activated',
+            `${target.username} updated.`
+          );
+        } catch {
+          addToast('error', 'Update failed', 'Could not update admin status.');
+        }
+      })();
     },
-    [addToast, adminAccounts, commitStoredArray, currentAdmin?.id]
+    [addToast, adminAccounts, currentAdmin?.id]
   );
 
   const handleDeleteAdmin = useCallback(
@@ -1063,175 +1264,92 @@ export default function App() {
       if (currentAdmin?.id === id) return;
       const target = adminAccounts.find((a) => a.id === id);
       if (!target) return;
-      const nextAdmins = adminAccounts.filter((item) => item.id !== id);
-      if (!commitStoredArray(STORAGE_KEYS.admins, nextAdmins, setAdminAccounts)) {
-        return;
-      }
-      addToast('info', 'Admin removed', `${target.username} removed.`);
+      void (async () => {
+        try {
+          await deleteAdminAccountFromDb(id);
+          addToast('info', 'Admin removed', `${target.username} removed.`);
+        } catch {
+          addToast('error', 'Delete failed', 'Could not delete admin account.');
+        }
+      })();
     },
-    [addToast, adminAccounts, commitStoredArray, currentAdmin?.id]
+    [addToast, adminAccounts, currentAdmin?.id]
   );
 
-  // Connection Requests handlers
+  // ------------------------------------------------------------------
+  // Connection Requests CRUD (Firestore)
+  // ------------------------------------------------------------------
   const handleUpdateRequestStatus = useCallback(
     (id: string, nextStatus: RequestStatus) => {
-      const nextRequests = connectionRequests.map((item) =>
-        item.id === id ? { ...item, status: nextStatus } : item
-      );
-      if (
-        !commitStoredArray(
-          STORAGE_KEYS.requests,
-          nextRequests,
-          setConnectionRequests
-        )
-      ) {
-        return;
-      }
-      addToast('info', 'Request updated', `Status set to ${nextStatus}.`);
-    },
-    [addToast, commitStoredArray, connectionRequests]
-  );
-
-  const handleDeleteRequest = useCallback(
-    (id: string) => {
-      const nextRequests = connectionRequests.filter((item) => item.id !== id);
-      if (
-        !commitStoredArray(
-          STORAGE_KEYS.requests,
-          nextRequests,
-          setConnectionRequests
-        )
-      ) {
-        return;
-      }
-      addToast('info', 'Request removed', 'Connection request deleted.');
-    },
-    [addToast, commitStoredArray, connectionRequests]
-  );
-
-  // Payment Settings & Verification Handlers
-  const handleSavePaymentSettings = useCallback(
-    (next: PaymentSettings): SaveResult => {
-      const res = saveStoredValue(STORAGE_KEYS.paymentSettings, next);
-      if (!res.ok) {
-        const msg = res.error || 'Could not save payment settings.';
-        addToast('error', 'Save failed', msg);
-        return { ok: false, error: msg };
-      }
-      setPaymentSettings(next);
-      addToast(
-        'success',
-        'Payment settings saved',
-        'Updated payment settings are now active on the customer payment screen.'
-      );
-      return { ok: true };
+      void (async () => {
+        try {
+          await updateConnectionRequestStatusInDb(id, nextStatus);
+          addToast('info', 'Request updated', `Status set to ${nextStatus}.`);
+        } catch {
+          addToast('error', 'Update failed', 'Could not update request status.');
+        }
+      })();
     },
     [addToast]
   );
 
-  const handleSubmitPaymentReference = useCallback(
-    (referenceId: string): SaveResult => {
-      if (!activeOrder) {
-        return { ok: false, error: 'No active order found.' };
-      }
-      if (!paymentSettings.paymentEnabled) {
+  const handleDeleteRequest = useCallback(
+    (id: string) => {
+      void (async () => {
+        try {
+          await deleteConnectionRequestFromDb(id);
+          addToast('info', 'Request removed', 'Connection request deleted.');
+        } catch {
+          addToast('error', 'Delete failed', 'Could not delete request.');
+        }
+      })();
+    },
+    [addToast]
+  );
+
+  // ------------------------------------------------------------------
+  // Payment Settings & Verification Handlers (Firestore)
+  // ------------------------------------------------------------------
+  const handleSavePaymentSettings = useCallback(
+    (next: PaymentSettings): SaveResult => {
+      if (!currentAdmin || !currentAdmin.active) {
         return {
           ok: false,
-          error: 'Payments are currently disabled by an administrator.',
+          error: 'Only active authorized admins can save payment settings.',
         };
       }
-      if (!paymentSettings.qrImageDataUrl) {
-        return {
-          ok: false,
-          error: 'No payment QR code is currently configured.',
-        };
-      }
-
-      const normalizedRef = referenceId.trim().toUpperCase();
-      // Prevent duplicate reference ID submission across pending or verified orders
-      const duplicateRef = paymentRequests.some(
-        (req) =>
-          req.orderId !== activeOrder.orderId &&
-          req.status !== 'Rejected' &&
-          req.referenceId.trim().toUpperCase() === normalizedRef
-      );
-      if (duplicateRef) {
-        return {
-          ok: false,
-          error: 'This payment reference ID has already been submitted.',
-        };
-      }
-
-      // Prevent duplicate processing on an already paid order
-      const existingOrder = paymentRequests.find(
-        (req) => req.orderId === activeOrder.orderId
-      );
-      if (existingOrder?.status === 'PAID') {
-        return {
-          ok: false,
-          error: 'This order is already verified and marked PAID.',
-        };
-      }
-
-      const timestamp = formatRequestTimestamp();
-      const auditEntry: PaymentAuditEntry = {
-        id: `aud-${createId()}`,
-        action: existingOrder
-          ? 'Resubmitted payment reference'
-          : 'Payment reference submitted',
-        status: 'Pending',
-        actor: 'Customer',
-        timestamp,
-      };
-
-      const nextList: PaymentRequest[] = existingOrder
-        ? paymentRequests.map((req) =>
-            req.orderId === activeOrder.orderId
-              ? {
-                  ...req,
-                  referenceId: normalizedRef,
-                  status: 'Pending',
-                  updatedAt: timestamp,
-                  auditLog: [auditEntry, ...req.auditLog],
-                }
-              : req
-          )
-        : [
-            {
-              id: `pay-${createId()}`,
-              orderId: activeOrder.orderId,
-              countryCode: activeOrder.country.code,
-              countryName: activeOrder.country.name,
-              ipAddress: activeOrder.ipAddress,
-              redeemCode: activeOrder.redeemCode,
-              ipCode: activeOrder.ipCode,
-              amount: paymentSettings.serviceFee || 199,
-              referenceId: normalizedRef,
-              status: 'Pending',
-              createdAt: timestamp,
-              updatedAt: timestamp,
-              auditLog: [auditEntry],
-            },
-            ...paymentRequests,
-          ];
-
-      const saveRes = saveStoredValue(STORAGE_KEYS.paymentRequests, nextList);
-      if (!saveRes.ok) {
-        const msg = saveRes.error || 'Could not submit payment request.';
-        addToast('error', 'Submission failed', msg);
-        return { ok: false, error: msg };
-      }
-
-      setPaymentRequests(nextList);
-      addToast(
-        'info',
-        'Payment submitted for review',
-        `Order ${activeOrder.orderId} is Pending admin verification.`
-      );
+      const prev = paymentSettings;
+      setPaymentSettings(next);
+      void (async () => {
+        try {
+          await savePaymentSettingsToDb(next);
+          addToast(
+            'success',
+            'Payment settings saved',
+            'Synced across all customer devices.'
+          );
+        } catch (err) {
+          setPaymentSettings(prev);
+          addToast(
+            'error',
+            'Save failed',
+            err instanceof Error
+              ? err.message
+              : 'Could not save payment settings to the shared database.'
+          );
+        }
+      })();
       return { ok: true };
     },
-    [activeOrder, addToast, paymentRequests, paymentSettings]
+    [addToast, currentAdmin, paymentSettings]
   );
+
+  const handleSubmitPaymentReference = useCallback((): SaveResult => {
+    return {
+      ok: false,
+      error: 'Payment reference submission is disabled on this screen.',
+    };
+  }, []);
 
   const handleApprovePayment = useCallback(
     (id: string): SaveResult => {
@@ -1261,26 +1379,24 @@ export default function App() {
         actor: `${currentAdmin.username} (${currentAdmin.adminId})`,
         timestamp,
       };
-      const nextList = paymentRequests.map((req) =>
-        req.id === id
-          ? {
-              ...req,
-              status: 'PAID' as const,
-              updatedAt: timestamp,
-              auditLog: [auditEntry, ...req.auditLog],
-            }
-          : req
-      );
-      const saveRes = saveStoredValue(STORAGE_KEYS.paymentRequests, nextList);
-      if (!saveRes.ok) {
-        return { ok: false, error: saveRes.error || 'Could not save approval.' };
-      }
-      setPaymentRequests(nextList);
-      addToast(
-        'success',
-        'Payment verified',
-        `Order ${target.orderId} marked as PAID.`
-      );
+      const updated: PaymentRequest = {
+        ...target,
+        status: 'PAID',
+        updatedAt: timestamp,
+        auditLog: [auditEntry, ...target.auditLog],
+      };
+      void (async () => {
+        try {
+          await updatePaymentRequestInDb(updated);
+          addToast(
+            'success',
+            'Payment verified',
+            `Order ${target.orderId} marked as PAID.`
+          );
+        } catch {
+          addToast('error', 'Approval failed', 'Could not update payment status.');
+        }
+      })();
       return { ok: true };
     },
     [addToast, currentAdmin, paymentRequests]
@@ -1314,29 +1430,24 @@ export default function App() {
         actor: `${currentAdmin.username} (${currentAdmin.adminId})`,
         timestamp,
       };
-      const nextList = paymentRequests.map((req) =>
-        req.id === id
-          ? {
-              ...req,
-              status: 'Rejected' as const,
-              updatedAt: timestamp,
-              auditLog: [auditEntry, ...req.auditLog],
-            }
-          : req
-      );
-      const saveRes = saveStoredValue(STORAGE_KEYS.paymentRequests, nextList);
-      if (!saveRes.ok) {
-        return {
-          ok: false,
-          error: saveRes.error || 'Could not save rejection.',
-        };
-      }
-      setPaymentRequests(nextList);
-      addToast(
-        'info',
-        'Payment rejected',
-        `Order ${target.orderId} marked as Rejected.`
-      );
+      const updated: PaymentRequest = {
+        ...target,
+        status: 'Rejected',
+        updatedAt: timestamp,
+        auditLog: [auditEntry, ...target.auditLog],
+      };
+      void (async () => {
+        try {
+          await updatePaymentRequestInDb(updated);
+          addToast(
+            'info',
+            'Payment rejected',
+            `Order ${target.orderId} marked as Rejected.`
+          );
+        } catch {
+          addToast('error', 'Rejection failed', 'Could not update payment status.');
+        }
+      })();
       return { ok: true };
     },
     [addToast, currentAdmin, paymentRequests]
@@ -1395,7 +1506,10 @@ export default function App() {
   return (
     <div className="relative min-h-screen overflow-x-clip bg-[#050409] text-slate-100">
       {/* Subtle deep black + dark purple ambient backdrop */}
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+      <div
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+        aria-hidden="true"
+      >
         <div
           className="absolute inset-0"
           style={{
@@ -1455,8 +1569,6 @@ export default function App() {
 
         {screenMode === 'admin-login' ? (
           <AdminLogin
-            adminAccounts={adminAccounts}
-            onSetupFirstAdmin={handleSetupFirstAdmin}
             onSuccess={handleAdminLoginSuccess}
             onBackToSite={() => setScreenMode('site')}
           />
