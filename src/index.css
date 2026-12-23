@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --nova-bg: #050914;
+  --nova-surface: rgba(11, 18, 34, 0.72);
+  --nova-surface-solid: #0b1222;
+  --nova-border: rgba(148, 163, 184, 0.14);
+  --nova-border-strong: rgba(56, 189, 248, 0.35);
+  --nova-blue: #2563eb;
+  --nova-cyan: #22d3ee;
+}
+
+html,
+body {
+  background-color: var(--nova-bg);
+  color: #f1f5f9;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100%;
+}
+
+/* Reusable subtle glass surface utility */
+.nova-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(13, 22, 42, 0.76) 0%,
+    rgba(8, 14, 28, 0.82) 100%
+  );
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.nova-glass-subtle {
+  background: rgba(12, 20, 38, 0.56);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+}
+
+/* Smooth orbital rings and motion (compositor-only) */
+@keyframes nova-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nova-orbit-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes nova-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+@keyframes nova-toast-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-nova-spin {
+  animation: nova-orbit-spin 2.2s linear infinite;
+}
+
+.animate-nova-spin-slow {
+  animation: nova-orbit-spin 18s linear infinite;
+}
+
+.animate-nova-spin-reverse {
+  animation: nova-orbit-reverse 26s linear infinite;
+}
+
+.animate-nova-ripple {
+  animation: nova-ripple 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-nova-toast {
+  animation: nova-toast-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-nova-spin,
+  .animate-nova-spin-slow,
+  .animate-nova-spin-reverse,
+  .animate-nova-ripple,
+  .animate-nova-toast {
+    animation: none !important;
+  }
+}
+
+/* Clean custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #060b16;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.4);
+}

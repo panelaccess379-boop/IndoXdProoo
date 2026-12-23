@@ -1,0 +1,6 @@
+{
+  "name": "NOVA VPN",
+  "description": "A modern, interactive VPN dashboard demonstration interface featuring simulated country selection, IP configuration, redeem code validation, and connection controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
