@@ -185,8 +185,8 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
           aria-hidden="true"
         />
 
-        {/* 1. Back Button (+ compact Demo label) */}
-        <div className="flex items-center justify-between gap-2">
+        {/* 1. Back Button */}
+        <div className="flex items-center justify-start">
           <button
             type="button"
             onClick={onBack}
@@ -195,10 +195,6 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Back
           </button>
-
-          <span className="rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-[10.5px] font-medium text-violet-200">
-            Demo Interface
-          </span>
         </div>
 
         {/* Paid State (if verified by authorized admin) */}
@@ -336,10 +332,10 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
               <>
                 {/* 3. English Payment Instructions */}
                 <div className="mt-4 rounded-2xl border border-violet-500/22 bg-[#100a1b] px-4 py-3.5 text-center">
-                  <h1 className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-violet-300">
+                  <h1 className="text-[14px] font-bold uppercase tracking-[0.08em] text-violet-300">
                     {englishHeading}
                   </h1>
-                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-200">
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-slate-200">
                     {englishBody}
                   </p>
                 </div>
