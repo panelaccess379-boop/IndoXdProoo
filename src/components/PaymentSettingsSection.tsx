@@ -107,6 +107,10 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [modalQrLoadError, setModalQrLoadError] = useState(false);
 
+  // Configurable service fee state
+  const currentFee = paymentSettings.serviceFee || 199;
+  const [feeInput, setFeeInput] = useState<string>(String(currentFee));
+
   // Feedback & confirmation
   const [qrError, setQrError] = useState('');
   const [qrSuccess, setQrSuccess] = useState('');
@@ -122,6 +126,10 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     setSavedQrLoadError(false);
     setModalQrLoadError(false);
   }, [savedQrValue]);
+
+  useEffect(() => {
+    setFeeInput(String(currentFee));
+  }, [currentFee]);
 
   useEffect(() => {
     return () => {
@@ -205,7 +213,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       qrImageDataUrl: savedQrValue,
       qrSource: savedSource,
       paymentEnabled: enabled,
-      serviceFee: 199,
+      serviceFee: currentFee,
       updatedAt: new Date().toISOString(),
     });
     if (!res.ok) {
@@ -217,6 +225,29 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
         ? 'Payment QR is now enabled on the customer portal.'
         : 'Payment QR is now disabled on the customer portal.'
     );
+  };
+
+  const handleSaveServiceFee = (e: React.FormEvent) => {
+    e.preventDefault();
+    setQrError('');
+    setQrSuccess('');
+    const parsed = Number(feeInput.trim());
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 1000000) {
+      setQrError('Enter a valid whole rupee amount between ₹1 and ₹10,00,000.');
+      return;
+    }
+    const res = onSaveSettings({
+      ...paymentSettings,
+      qrImageDataUrl: savedQrValue,
+      qrSource: savedSource,
+      serviceFee: parsed,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!res.ok) {
+      setQrError(res.error || 'Failed to update payment amount.');
+      return;
+    }
+    setQrSuccess(`Payment amount updated to ₹${parsed.toLocaleString('en-IN')}.`);
   };
 
   const handleUpdateQrScroll = () => {
@@ -301,7 +332,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       qrFileName: uploadDraftFileName || 'uploaded-qr.png',
       qrSource: 'upload',
       paymentEnabled: paymentSettings.paymentEnabled,
-      serviceFee: 199,
+      serviceFee: currentFee,
       updatedAt: new Date().toISOString(),
     });
     if (!res.ok) {
@@ -409,7 +440,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       qrFileName: hostname,
       qrSource: 'url',
       paymentEnabled: paymentSettings.paymentEnabled,
-      serviceFee: 199,
+      serviceFee: currentFee,
       updatedAt: new Date().toISOString(),
     });
     if (!res.ok) {
@@ -443,7 +474,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       qrFileName: '',
       qrSource: 'none',
       paymentEnabled: paymentSettings.paymentEnabled,
-      serviceFee: 199,
+      serviceFee: currentFee,
       updatedAt: new Date().toISOString(),
     });
     if (!res.ok) {
@@ -488,7 +519,8 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
               Upload a PNG, JPG, or JPEG image or link a direct HTTPS QR image
-              URL for the ₹199 checkout screen. Saved in local browser storage.
+              URL for the ₹{currentFee.toLocaleString('en-IN')} direct QR
+              payment screen. Saved in local browser storage.
             </p>
           </div>
 
@@ -528,6 +560,54 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Configurable Payment Amount (₹) */}
+        <form
+          onSubmit={handleSaveServiceFee}
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#06040a] px-4 py-3"
+        >
+          <div>
+            <label
+              htmlFor="payment-service-fee"
+              className="block text-xs font-semibold text-white"
+            >
+              Payment Amount (₹)
+            </label>
+            <p className="text-[11px] text-slate-400">
+              Shown on the customer direct QR payment screen.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs text-slate-400">
+                ₹
+              </span>
+              <input
+                id="payment-service-fee"
+                type="number"
+                min={1}
+                max={1000000}
+                step={1}
+                inputMode="numeric"
+                value={feeInput}
+                onChange={(e) => {
+                  setFeeInput(e.target.value);
+                  setQrError('');
+                  setQrSuccess('');
+                }}
+                className="h-9 w-28 rounded-lg border border-white/[0.12] bg-[#0b0814] pl-7 pr-2.5 font-mono text-xs font-semibold tabular-nums text-white focus:border-violet-400 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={feeInput.trim() === String(currentFee)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-3.5 py-1.5 text-xs font-semibold text-white shadow-[0_0_16px_rgba(147,51,234,0.38)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              Save Amount
+            </button>
+          </div>
+        </form>
 
         {/* Current QR Code Summary */}
         <div className="mt-5 rounded-2xl border border-white/[0.08] bg-[#06040a] p-4 sm:p-5">

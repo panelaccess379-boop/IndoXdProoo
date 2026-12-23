@@ -1348,6 +1348,25 @@ export default function App() {
     ? paymentRequests.find((r) => r.orderId === activeOrder.orderId) ?? null
     : null;
 
+  const handleRegeneratePaymentSession = useCallback(() => {
+    setActiveOrder((prev) => {
+      if (!prev) return null;
+      const newOrderId = `INDX-${Date.now().toString(36).toUpperCase()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)
+        .toUpperCase()}`;
+      return {
+        ...prev,
+        orderId: newOrderId,
+      };
+    });
+    addToast(
+      'info',
+      'New payment session created',
+      'A fresh 5-minute payment countdown has started.'
+    );
+  }, [addToast]);
+
   const handleProceedToSimulatedConnection = useCallback(() => {
     if (!activeOrder || activePaymentRequest?.status !== 'PAID') return;
     const orderCountry = activeOrder.country;
@@ -1402,6 +1421,7 @@ export default function App() {
                 paymentSettings={paymentSettings}
                 submittedRequest={activePaymentRequest}
                 onSubmitPaymentReference={handleSubmitPaymentReference}
+                onGenerateNewSession={handleRegeneratePaymentSession}
                 onProceedToSimulatedConnection={
                   handleProceedToSimulatedConnection
                 }

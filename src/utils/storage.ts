@@ -137,6 +137,12 @@ export function loadPaymentSettings(): PaymentSettings {
     const detectedSource = inferQrSource(rawQr);
     const safeQr = detectedSource === 'none' ? null : rawQr;
 
+    const rawFee = Number(parsed.serviceFee);
+    const validFee =
+      Number.isFinite(rawFee) && rawFee >= 1 && rawFee <= 1000000
+        ? Math.round(rawFee)
+        : 199;
+
     return {
       qrImageDataUrl: safeQr,
       qrFileName:
@@ -148,7 +154,7 @@ export function loadPaymentSettings(): PaymentSettings {
         typeof parsed.paymentEnabled === 'boolean'
           ? parsed.paymentEnabled
           : true,
-      serviceFee: 199,
+      serviceFee: validFee,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
     };
   } catch {
