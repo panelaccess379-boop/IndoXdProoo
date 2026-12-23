@@ -1,4 +1,4 @@
-import { AdminAccount, PaymentSettings } from '../types/vpn';
+import { AdminAccount, PaymentQrSource, PaymentSettings } from '../types/vpn';
 
 export const STORAGE_KEYS = {
   vpnEntries: 'indoxdpro_vpn_entries_v1',
@@ -11,9 +11,69 @@ export const STORAGE_KEYS = {
   paymentRequests: 'indoxdpro_payment_requests_v1',
 } as const;
 
+const SAFE_UPLOAD_DATA_URL_RE =
+  /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=\s]+$/;
+
+const BLOCKED_URL_EXTENSIONS = [
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.php',
+  '.asp',
+  '.aspx',
+  '.jsp',
+  '.sh',
+  '.exe',
+  '.bat',
+  '.svg',
+];
+
+export function isSafeUploadedQrDataUrl(value: string): boolean {
+  return typeof value === 'string' && SAFE_UPLOAD_DATA_URL_RE.test(value);
+}
+
+export function isSafeHttpsImageUrl(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  // Reject whitespace, control characters, quotes, or angle brackets
+  if (/[\s<>"'`\u0000-\u001f\u007f]/.test(trimmed)) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (!parsed.hostname || !parsed.hostname.includes('.')) return false;
+
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (BLOCKED_URL_EXTENSIONS.some((ext) => lowerPath.endsWith(ext))) {
+    return false;
+  }
+
+  return true;
+}
+
+export function inferQrSource(
+  value: string | null | undefined
+): PaymentQrSource {
+  if (!value) return 'none';
+  if (isSafeUploadedQrDataUrl(value)) return 'upload';
+  if (isSafeHttpsImageUrl(value)) return 'url';
+  return 'none';
+}
+
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
   qrImageDataUrl: null,
   qrFileName: '',
+  qrSource: 'none',
   paymentEnabled: true,
   serviceFee: 199,
   updatedAt: '',
@@ -72,13 +132,18 @@ export function loadPaymentSettings(): PaymentSettings {
     const raw = window.localStorage.getItem(STORAGE_KEYS.paymentSettings);
     if (!raw) return DEFAULT_PAYMENT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<PaymentSettings>;
+    const rawQr =
+      typeof parsed.qrImageDataUrl === 'string' ? parsed.qrImageDataUrl : null;
+    const detectedSource = inferQrSource(rawQr);
+    const safeQr = detectedSource === 'none' ? null : rawQr;
+
     return {
-      qrImageDataUrl:
-        typeof parsed.qrImageDataUrl === 'string' &&
-        parsed.qrImageDataUrl.startsWith('data:image/')
-          ? parsed.qrImageDataUrl
-          : null,
-      qrFileName: typeof parsed.qrFileName === 'string' ? parsed.qrFileName : '',
+      qrImageDataUrl: safeQr,
+      qrFileName:
+        safeQr && typeof parsed.qrFileName === 'string'
+          ? parsed.qrFileName
+          : '',
+      qrSource: detectedSource,
       paymentEnabled:
         typeof parsed.paymentEnabled === 'boolean'
           ? parsed.paymentEnabled

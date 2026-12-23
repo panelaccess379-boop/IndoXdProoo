@@ -171,9 +171,12 @@ export interface PaymentRequest {
   auditLog: PaymentAuditEntry[];
 }
 
+export type PaymentQrSource = 'none' | 'upload' | 'url';
+
 export interface PaymentSettings {
   qrImageDataUrl: string | null;
   qrFileName: string;
+  qrSource?: PaymentQrSource;
   paymentEnabled: boolean;
   serviceFee: number;
   updatedAt: string;

@@ -95,8 +95,8 @@ export const IndoVpnCard: React.FC<IndoVpnCardProps> = ({
           </h1>
         </button>
 
-        <p className="mt-2.5 max-w-[290px] text-[13.5px] leading-relaxed text-slate-400">
-          Select a country and enter your endpoint credentials to connect.
+        <p className="mt-2 max-w-[320px] text-center text-[13px] leading-snug text-slate-300/80">
+          Connect Your VPN &amp; Resolve Redeem Code Issues Easily.
         </p>
       </div>
 

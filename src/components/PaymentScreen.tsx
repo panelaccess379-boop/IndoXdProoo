@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Clock,
   Download,
+  ImageOff,
   Info,
   QrCode,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
   PaymentSettings,
   SaveResult,
 } from '../types/vpn';
+import { inferQrSource } from '../utils/storage';
 import { CountryFlag } from './CountryFlag';
 
 interface PaymentScreenProps {
@@ -45,26 +47,68 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
   const [referenceId, setReferenceId] = useState('');
   const [refError, setRefError] = useState('');
   const [submitNotice, setSubmitNotice] = useState('');
+  const [qrLoadError, setQrLoadError] = useState(false);
+  const [downloadNotice, setDownloadNotice] = useState('');
+  const [isDownloading, setIsDownloading] = useState(false);
 
   const fee = paymentSettings.serviceFee || 199;
   const effectiveStatus = submittedRequest?.status ?? 'Pending';
   const isPaid = effectiveStatus === 'PAID';
   const isRejected = effectiveStatus === 'Rejected';
-  const hasQr = Boolean(paymentSettings.qrImageDataUrl);
+  const qrSource = useMemo(
+    () => inferQrSource(paymentSettings.qrImageDataUrl),
+    [paymentSettings.qrImageDataUrl]
+  );
+  const safeQrSrc = qrSource === 'none' ? null : paymentSettings.qrImageDataUrl;
+  const hasQr = Boolean(safeQrSrc);
   const paymentsDisabled = !paymentSettings.paymentEnabled;
   const canOpenQrModal = !isPaid && paymentSettings.paymentEnabled && hasQr;
 
-  const handleDownloadQr = () => {
-    if (!paymentSettings.qrImageDataUrl) return;
+  useEffect(() => {
+    setQrLoadError(false);
+    setDownloadNotice('');
+  }, [safeQrSrc]);
+
+  const triggerDownloadLink = (href: string, filename: string) => {
     const link = document.createElement('a');
-    link.href = paymentSettings.qrImageDataUrl;
-    const ext = paymentSettings.qrImageDataUrl.includes('image/png')
-      ? 'png'
-      : 'jpg';
-    link.download = `IndoXDPro-Payment-QR-${orderId}.${ext}`;
+    link.href = href;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  const handleDownloadQr = async () => {
+    if (!safeQrSrc || qrLoadError || isDownloading) return;
+    setDownloadNotice('');
+
+    if (qrSource === 'upload') {
+      const ext = safeQrSrc.includes('image/png') ? 'png' : 'jpg';
+      triggerDownloadLink(safeQrSrc, `IndoXDPro-Payment-QR-${orderId}.${ext}`);
+      return;
+    }
+
+    setIsDownloading(true);
+    try {
+      const response = await fetch(safeQrSrc, {
+        mode: 'cors',
+        referrerPolicy: 'no-referrer',
+      });
+      if (!response.ok) {
+        throw new Error('Download failed');
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const ext = blob.type.includes('png') ? 'png' : 'jpg';
+      triggerDownloadLink(objectUrl, `IndoXDPro-Payment-QR-${orderId}.${ext}`);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch {
+      setDownloadNotice(
+        'Direct download is restricted by the image host. Long-press or right-click the QR image to save it.'
+      );
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -241,8 +285,9 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
           >
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              No payment QR code has been uploaded yet. An administrator must
-              upload a QR code in Payment Settings before payments can proceed.
+              No payment QR code has been configured yet. An administrator must
+              upload a QR image or add a QR image URL in Payment Settings before
+              payments can proceed.
             </span>
           </div>
         ) : null}
@@ -343,13 +388,29 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
             </div>
 
             <div className="mt-4 flex flex-col items-center text-center">
-              {paymentSettings.qrImageDataUrl ? (
+              {safeQrSrc && !qrLoadError ? (
                 <div className="rounded-2xl border border-violet-400/30 bg-white p-3 shadow-[0_0_30px_rgba(139,61,255,0.22)]">
                   <img
-                    src={paymentSettings.qrImageDataUrl}
-                    alt="Admin uploaded payment QR code"
+                    src={safeQrSrc}
+                    alt="Payment QR code"
+                    referrerPolicy="no-referrer"
+                    onError={() => setQrLoadError(true)}
                     className="h-52 w-52 object-contain sm:h-56 sm:w-56"
                   />
+                </div>
+              ) : safeQrSrc && qrLoadError ? (
+                <div
+                  className="flex h-48 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-amber-400/35 bg-[#06040a] p-4 text-xs text-amber-200"
+                  role="alert"
+                >
+                  <ImageOff
+                    className="mb-2 h-8 w-8 text-amber-300/80"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Unable to load the payment QR image right now. Please ask an
+                    administrator to update the QR code.
+                  </span>
                 </div>
               ) : (
                 <div className="flex h-48 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-violet-500/30 bg-[#06040a] p-4 text-xs text-slate-400">
@@ -365,15 +426,25 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
                 Scan the QR code using a supported UPI payment app.
               </p>
 
-              {paymentSettings.qrImageDataUrl ? (
+              {safeQrSrc && !qrLoadError ? (
                 <button
                   type="button"
                   onClick={handleDownloadQr}
-                  className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-4 py-1.5 text-xs font-medium text-violet-100 transition-colors hover:bg-violet-900/60"
+                  disabled={isDownloading}
+                  className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-4 py-1.5 text-xs font-medium text-violet-100 transition-colors hover:bg-violet-900/60 disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  Download QR
+                  {isDownloading ? 'Preparing...' : 'Download QR'}
                 </button>
+              ) : null}
+
+              {downloadNotice ? (
+                <p
+                  className="mt-2.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
+                  role="status"
+                >
+                  {downloadNotice}
+                </p>
               ) : null}
             </div>
 
@@ -423,7 +494,7 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={!paymentSettings.paymentEnabled || !hasQr}
+                  disabled={!paymentSettings.paymentEnabled || !hasQr || qrLoadError}
                   className="min-h-[42px] rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-5 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(147,51,234,0.45)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Submit Payment

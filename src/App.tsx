@@ -1432,9 +1432,6 @@ export default function App() {
                 onConnectToggle={handlePrimaryConnectionAction}
               />
             )}
-            <p className="mt-4 text-center text-[11px] text-slate-500">
-              Simulated demo interface only · Does not create a real VPN tunnel.
-            </p>
           </main>
         ) : null}
 

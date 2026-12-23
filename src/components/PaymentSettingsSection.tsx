@@ -1,25 +1,35 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Clock,
   Eye,
+  ImageOff,
   ImagePlus,
+  Link2,
+  Loader2,
   QrCode,
   RefreshCw,
   Save,
   Search,
   Trash2,
+  Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import {
   AdminAccount,
+  PaymentQrSource,
   PaymentRequest,
   PaymentSettings,
   PaymentStatus,
   SaveResult,
 } from '../types/vpn';
+import {
+  inferQrSource,
+  isSafeHttpsImageUrl,
+  isSafeUploadedQrDataUrl,
+} from '../utils/storage';
 import { CountryFlag } from './CountryFlag';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -32,8 +42,17 @@ interface PaymentSettingsSectionProps {
   onRejectPayment: (id: string) => SaveResult;
 }
 
+type QrMethodTab = 'upload' | 'url';
+
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/jpg'];
 const MAX_QR_BYTES = 2 * 1024 * 1024; // 2 MB limit for browser storage safety
+const URL_PREVIEW_TIMEOUT_MS = 10000;
+
+const SOURCE_LABELS: Record<PaymentQrSource, string> = {
+  upload: 'Uploaded Image',
+  url: 'URL',
+  none: 'None',
+};
 
 const STATUS_BADGE: Record<PaymentStatus, string> = {
   Pending: 'border-amber-400/35 bg-amber-500/10 text-amber-200',
@@ -50,34 +69,93 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
   onRejectPayment,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
+  const previewTokenRef = useRef(0);
+  const previewTimerRef = useRef<number | null>(null);
 
-  const [draftQrUrl, setDraftQrUrl] = useState<string | null>(
-    paymentSettings.qrImageDataUrl
+  const savedSource: PaymentQrSource = useMemo(
+    () => inferQrSource(paymentSettings.qrImageDataUrl),
+    [paymentSettings.qrImageDataUrl]
   );
-  const [draftFileName, setDraftFileName] = useState<string>(
-    paymentSettings.qrFileName
+  const savedQrValue =
+    savedSource === 'none' ? null : paymentSettings.qrImageDataUrl;
+
+  const [activeTab, setActiveTab] = useState<QrMethodTab>(() =>
+    savedSource === 'url' ? 'url' : 'upload'
   );
-  const [draftEnabled, setDraftEnabled] = useState<boolean>(
-    paymentSettings.paymentEnabled
+
+  // Upload tab draft state
+  const [uploadDraftDataUrl, setUploadDraftDataUrl] = useState<string | null>(
+    savedSource === 'upload' ? savedQrValue : null
   );
+  const [uploadDraftFileName, setUploadDraftFileName] = useState<string>(
+    savedSource === 'upload' ? paymentSettings.qrFileName : ''
+  );
+
+  // URL tab draft state
+  const [urlInput, setUrlInput] = useState<string>(
+    savedSource === 'url' && savedQrValue ? savedQrValue : ''
+  );
+  const [verifiedUrl, setVerifiedUrl] = useState<string | null>(
+    savedSource === 'url' ? savedQrValue : null
+  );
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+
+  // Saved-image broken load tracking
+  const [savedQrLoadError, setSavedQrLoadError] = useState(false);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [modalQrLoadError, setModalQrLoadError] = useState(false);
+
+  // Feedback & confirmation
   const [qrError, setQrError] = useState('');
   const [qrSuccess, setQrSuccess] = useState('');
   const [confirmDeleteQr, setConfirmDeleteQr] = useState(false);
 
+  // Payment requests table state
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>('all');
   const [viewingRequestId, setViewingRequestId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
+
+  useEffect(() => {
+    setSavedQrLoadError(false);
+    setModalQrLoadError(false);
+  }, [savedQrValue]);
+
+  useEffect(() => {
+    return () => {
+      previewTokenRef.current += 1;
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+      }
+    };
+  }, []);
+
+  const cancelPendingUrlPreview = () => {
+    previewTokenRef.current += 1;
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    setIsPreviewLoading(false);
+  };
 
   const viewingRequest = useMemo(
     () => paymentRequests.find((r) => r.id === viewingRequestId) ?? null,
     [paymentRequests, viewingRequestId]
   );
 
-  const hasUnsavedChanges =
-    draftQrUrl !== paymentSettings.qrImageDataUrl ||
-    draftFileName !== paymentSettings.qrFileName ||
-    draftEnabled !== paymentSettings.paymentEnabled;
+  const hasUploadChanges =
+    uploadDraftDataUrl !== (savedSource === 'upload' ? savedQrValue : null) ||
+    (uploadDraftDataUrl !== null &&
+      uploadDraftFileName !== paymentSettings.qrFileName);
+
+  const trimmedUrlInput = urlInput.trim();
+  const urlMatchesVerified =
+    Boolean(verifiedUrl) && trimmedUrlInput === verifiedUrl;
+  const hasUrlChangesToSave =
+    urlMatchesVerified && verifiedUrl !== savedQrValue;
 
   const stats = useMemo(() => {
     const pending = paymentRequests.filter((r) => r.status === 'Pending').length;
@@ -110,6 +188,49 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     });
   }, [paymentRequests, searchQuery, statusFilter]);
 
+  const handleSwitchTab = (tab: QrMethodTab) => {
+    setActiveTab(tab);
+    setQrError('');
+    setQrSuccess('');
+    if (tab !== 'url') {
+      cancelPendingUrlPreview();
+    }
+  };
+
+  const handleToggleQrEnabled = (enabled: boolean) => {
+    setQrError('');
+    setQrSuccess('');
+    const res = onSaveSettings({
+      ...paymentSettings,
+      qrImageDataUrl: savedQrValue,
+      qrSource: savedSource,
+      paymentEnabled: enabled,
+      serviceFee: 199,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!res.ok) {
+      setQrError(res.error || 'Failed to update QR status.');
+      return;
+    }
+    setQrSuccess(
+      enabled
+        ? 'Payment QR is now enabled on the customer portal.'
+        : 'Payment QR is now disabled on the customer portal.'
+    );
+  };
+
+  const handleUpdateQrScroll = () => {
+    setQrError('');
+    setQrSuccess('');
+    editorPanelRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'nearest',
+    });
+    if (activeTab === 'url') {
+      window.setTimeout(() => urlInputRef.current?.focus(), 200);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setQrError('');
     setQrSuccess('');
@@ -121,7 +242,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       ALLOWED_IMAGE_TYPES.includes(file.type) ||
       ['png', 'jpg', 'jpeg'].includes(ext);
 
-    if (!validType) {
+    if (!validType || file.type === 'image/svg+xml' || ext === 'svg') {
       setQrError('Only PNG, JPG, and JPEG images are supported.');
       e.target.value = '';
       return;
@@ -135,12 +256,15 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
 
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-        setDraftQrUrl(reader.result);
-        setDraftFileName(file.name);
-        setQrSuccess('Preview ready. Click "Save QR Code" to apply changes.');
+      if (
+        typeof reader.result === 'string' &&
+        isSafeUploadedQrDataUrl(reader.result)
+      ) {
+        setUploadDraftDataUrl(reader.result);
+        setUploadDraftFileName(file.name);
+        setQrSuccess('Preview ready. Click "Save QR Image" to apply changes.');
       } else {
-        setQrError('Could not read image file.');
+        setQrError('Invalid image data. Please choose a valid PNG or JPG file.');
       }
     };
     reader.onerror = () => {
@@ -150,33 +274,175 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     e.target.value = '';
   };
 
-  const handleSaveSettings = () => {
+  const handleRemoveUploadDraft = () => {
+    setUploadDraftDataUrl(null);
+    setUploadDraftFileName('');
     setQrError('');
     setQrSuccess('');
+  };
+
+  const handleSaveUploadedQr = () => {
+    setQrError('');
+    setQrSuccess('');
+    if (!uploadDraftDataUrl) {
+      if (savedSource === 'upload') {
+        setConfirmDeleteQr(true);
+      } else {
+        setQrError('Please upload a PNG, JPG, or JPEG image before saving.');
+      }
+      return;
+    }
+    if (!isSafeUploadedQrDataUrl(uploadDraftDataUrl)) {
+      setQrError('Only valid PNG, JPG, or JPEG image uploads are allowed.');
+      return;
+    }
     const res = onSaveSettings({
-      qrImageDataUrl: draftQrUrl,
-      qrFileName: draftFileName,
-      paymentEnabled: draftEnabled,
+      qrImageDataUrl: uploadDraftDataUrl,
+      qrFileName: uploadDraftFileName || 'uploaded-qr.png',
+      qrSource: 'upload',
+      paymentEnabled: paymentSettings.paymentEnabled,
       serviceFee: 199,
       updatedAt: new Date().toISOString(),
     });
     if (!res.ok) {
-      setQrError(res.error || 'Failed to save payment settings.');
+      setQrError(res.error || 'Failed to save uploaded QR code.');
       return;
     }
-    setQrSuccess('Payment settings saved and active on the customer portal.');
+    setVerifiedUrl(null);
+    setUrlInput('');
+    setQrSuccess('Uploaded QR image saved and active on the customer portal.');
+  };
+
+  const handlePreviewUrl = () => {
+    setQrError('');
+    setQrSuccess('');
+    cancelPendingUrlPreview();
+
+    const candidate = urlInput.trim();
+    if (!candidate) {
+      setVerifiedUrl(null);
+      setQrError('Please enter a QR code image URL.');
+      return;
+    }
+
+    if (!isSafeHttpsImageUrl(candidate)) {
+      setVerifiedUrl(null);
+      setQrError(
+        'Enter a valid HTTPS image URL (non-HTTPS, script, data, or SVG URLs are blocked).'
+      );
+      return;
+    }
+
+    const token = ++previewTokenRef.current;
+    setIsPreviewLoading(true);
+    setVerifiedUrl(null);
+
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+
+    previewTimerRef.current = window.setTimeout(() => {
+      if (previewTokenRef.current !== token) return;
+      img.src = '';
+      setIsPreviewLoading(false);
+      setVerifiedUrl(null);
+      setQrError(
+        'Timed out while loading the image URL. Check that the link is accessible and points directly to an image.'
+      );
+    }, URL_PREVIEW_TIMEOUT_MS);
+
+    img.onload = () => {
+      if (previewTokenRef.current !== token) return;
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      setIsPreviewLoading(false);
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setVerifiedUrl(candidate);
+        setQrSuccess('Image URL verified. Click "Save QR URL" to apply it.');
+      } else {
+        setVerifiedUrl(null);
+        setQrError('The URL did not return a valid displayable image.');
+      }
+    };
+
+    img.onerror = () => {
+      if (previewTokenRef.current !== token) return;
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      setIsPreviewLoading(false);
+      setVerifiedUrl(null);
+      setQrError(
+        'Unable to load an image from this URL. Verify the direct image link and that the host allows display.'
+      );
+    };
+
+    img.src = candidate;
+  };
+
+  const handleSaveQrUrl = () => {
+    setQrError('');
+    setQrSuccess('');
+
+    if (!verifiedUrl || urlInput.trim() !== verifiedUrl) {
+      setQrError('Please click "Preview" to verify the image URL before saving.');
+      return;
+    }
+
+    if (!isSafeHttpsImageUrl(verifiedUrl)) {
+      setVerifiedUrl(null);
+      setQrError('Only valid HTTPS image URLs can be saved.');
+      return;
+    }
+
+    let hostname = '';
+    try {
+      hostname = new URL(verifiedUrl).hostname;
+    } catch {
+      hostname = 'External URL';
+    }
+
+    const res = onSaveSettings({
+      qrImageDataUrl: verifiedUrl,
+      qrFileName: hostname,
+      qrSource: 'url',
+      paymentEnabled: paymentSettings.paymentEnabled,
+      serviceFee: 199,
+      updatedAt: new Date().toISOString(),
+    });
+    if (!res.ok) {
+      setQrError(res.error || 'Failed to save QR image URL.');
+      return;
+    }
+    setUploadDraftDataUrl(null);
+    setUploadDraftFileName('');
+    setQrSuccess('QR code URL saved and active on the customer portal.');
+  };
+
+  const handleCancelUrl = () => {
+    cancelPendingUrlPreview();
+    setQrError('');
+    setQrSuccess('');
+    setUrlInput(savedSource === 'url' && savedQrValue ? savedQrValue : '');
+    setVerifiedUrl(savedSource === 'url' ? savedQrValue : null);
   };
 
   const handleConfirmDeleteQr = () => {
     setConfirmDeleteQr(false);
+    cancelPendingUrlPreview();
     setQrError('');
     setQrSuccess('');
-    setDraftQrUrl(null);
-    setDraftFileName('');
+    setUploadDraftDataUrl(null);
+    setUploadDraftFileName('');
+    setUrlInput('');
+    setVerifiedUrl(null);
     const res = onSaveSettings({
       qrImageDataUrl: null,
       qrFileName: '',
-      paymentEnabled: draftEnabled,
+      qrSource: 'none',
+      paymentEnabled: paymentSettings.paymentEnabled,
       serviceFee: 199,
       updatedAt: new Date().toISOString(),
     });
@@ -221,21 +487,25 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
               QR Code Management
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Upload a PNG, JPG, or JPEG payment QR code for the ₹199 checkout
-              screen. Stored in browser storage for this demo.
+              Upload a PNG, JPG, or JPEG image or link a direct HTTPS QR image
+              URL for the ₹199 checkout screen. Saved in local browser storage.
             </p>
           </div>
 
-          {/* Enable / Disable Payment Option Toggle */}
-          <div className="flex items-center gap-2 rounded-xl border border-white/[0.1] bg-[#06040a] p-1">
+          {/* Enable / Disable QR Toggle */}
+          <div
+            className="flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#06040a] p-1"
+            role="group"
+            aria-label="Enable or disable payment QR code"
+          >
             <button
               type="button"
               onClick={() => {
-                setDraftEnabled(true);
-                setQrSuccess('');
+                if (!paymentSettings.paymentEnabled) handleToggleQrEnabled(true);
               }}
+              aria-pressed={paymentSettings.paymentEnabled}
               className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-all ${
-                draftEnabled
+                paymentSettings.paymentEnabled
                   ? 'border border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
                   : 'border border-transparent text-slate-400 hover:text-white'
               }`}
@@ -245,11 +515,11 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
             <button
               type="button"
               onClick={() => {
-                setDraftEnabled(false);
-                setQrSuccess('');
+                if (paymentSettings.paymentEnabled) handleToggleQrEnabled(false);
               }}
+              aria-pressed={!paymentSettings.paymentEnabled}
               className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-all ${
-                !draftEnabled
+                !paymentSettings.paymentEnabled
                   ? 'border border-rose-400/45 bg-rose-500/15 text-rose-300'
                   : 'border border-transparent text-slate-400 hover:text-white'
               }`}
@@ -259,104 +529,463 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-[200px_1fr] sm:items-center">
-          {/* QR Preview */}
-          <div className="flex h-[200px] w-full max-w-[200px] items-center justify-center overflow-hidden rounded-2xl border border-violet-500/25 bg-[#06040a] p-2">
-            {draftQrUrl ? (
-              <img
-                src={draftQrUrl}
-                alt="Payment QR preview"
-                className="h-full w-full rounded-xl bg-white object-contain p-1.5"
-              />
-            ) : (
-              <div className="flex flex-col items-center px-4 text-center text-xs text-slate-500">
-                <QrCode className="mb-2 h-8 w-8 text-violet-400/45" aria-hidden="true" />
-                <span>No QR uploaded</span>
-              </div>
-            )}
-          </div>
-
-          {/* Upload / Replace / Delete / Save Controls */}
-          <div className="space-y-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".png,.jpg,.jpeg,image/png,image/jpeg"
-              onChange={handleFileChange}
-              className="hidden"
-              aria-label="Upload payment QR code image"
-            />
-
-            <div className="text-xs text-slate-300">
-              <span className="text-slate-400">Current file: </span>
-              <span className="font-mono text-violet-200">
-                {draftFileName || 'None uploaded'}
-              </span>
+        {/* Current QR Code Summary */}
+        <div className="mt-5 rounded-2xl border border-white/[0.08] bg-[#06040a] p-4 sm:p-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[128px_1fr] sm:items-center">
+            <div className="flex h-[128px] w-[128px] items-center justify-center overflow-hidden rounded-xl border border-violet-500/25 bg-[#0b0814] p-1.5">
+              {savedQrValue && !savedQrLoadError ? (
+                <img
+                  src={savedQrValue}
+                  alt="Current active payment QR code"
+                  referrerPolicy="no-referrer"
+                  onError={() => setSavedQrLoadError(true)}
+                  className="h-full w-full rounded-lg bg-white object-contain p-1"
+                />
+              ) : savedQrValue && savedQrLoadError ? (
+                <div className="flex flex-col items-center px-2 text-center text-[10.5px] text-amber-300">
+                  <ImageOff className="mb-1 h-6 w-6" aria-hidden="true" />
+                  <span>Load failed</span>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center px-2 text-center text-[11px] text-slate-500">
+                  <QrCode className="mb-1.5 h-7 w-7 text-violet-400/45" aria-hidden="true" />
+                  <span>No QR set</span>
+                </div>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-3.5 py-2 text-xs font-semibold text-violet-100 hover:bg-violet-900/50"
-              >
-                {draftQrUrl ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Replace QR Code
-                  </>
-                ) : (
-                  <>
-                    <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Upload QR Code
-                  </>
-                )}
-              </button>
+            <div className="space-y-3">
+              <div className="space-y-1.5 text-xs">
+                <h3 className="text-sm font-semibold text-white">
+                  Current QR Code
+                </h3>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="text-slate-400">
+                    QR Source:{' '}
+                    <span
+                      className={`ml-0.5 inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                        savedSource === 'upload'
+                          ? 'border-violet-400/35 bg-violet-500/12 text-violet-200'
+                          : savedSource === 'url'
+                            ? 'border-sky-400/35 bg-sky-500/12 text-sky-200'
+                            : 'border-white/[0.1] bg-white/[0.03] text-slate-400'
+                      }`}
+                    >
+                      {SOURCE_LABELS[savedSource]}
+                    </span>
+                  </span>
+                  <span className="text-slate-400">
+                    Status:{' '}
+                    <span
+                      className={`font-medium ${
+                        paymentSettings.paymentEnabled
+                          ? 'text-[#10B981]'
+                          : 'text-rose-300'
+                      }`}
+                    >
+                      {paymentSettings.paymentEnabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </span>
+                </div>
 
-              {draftQrUrl ? (
+                {savedQrValue ? (
+                  <p className="truncate font-mono text-[11px] text-slate-400">
+                    {savedSource === 'url'
+                      ? savedQrValue
+                      : paymentSettings.qrFileName || 'Uploaded image'}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    No active QR code configured yet. Choose a method below to
+                    add one.
+                  </p>
+                )}
+
+                {savedQrValue && savedQrLoadError ? (
+                  <p className="text-[11px] text-amber-300">
+                    The current QR image could not be loaded. Update or replace
+                    it below.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {savedQrValue ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalQrLoadError(false);
+                      setPreviewModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#13101d] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-violet-400/45 hover:text-white"
+                  >
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    Preview QR
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
-                  onClick={() => setConfirmDeleteQr(true)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/25 bg-[#1b0d14] px-3.5 py-2 text-xs font-medium text-rose-200 hover:border-rose-400/50 hover:bg-rose-950/60"
+                  onClick={handleUpdateQrScroll}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-3 py-1.5 text-xs font-semibold text-violet-100 hover:bg-violet-900/50"
                 >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Delete QR Code
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Update QR
                 </button>
-              ) : null}
 
+                {savedQrValue ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteQr(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/25 bg-[#1b0d14] px-3 py-1.5 text-xs font-medium text-rose-200 hover:border-rose-400/50 hover:bg-rose-950/60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Delete QR
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Two-Method Tabs: Upload QR Image / QR Code Image URL */}
+        <div ref={editorPanelRef} className="mt-5">
+          <div
+            className="grid w-full grid-cols-1 gap-1.5 rounded-xl border border-white/[0.08] bg-[#06040a] p-1 sm:inline-flex sm:w-auto"
+            role="tablist"
+            aria-label="QR code input method"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'upload'}
+              onClick={() => handleSwitchTab('upload')}
+              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-4 text-xs font-semibold transition-all ${
+                activeTab === 'upload'
+                  ? 'bg-[#8b3dff] text-white shadow-[0_0_16px_rgba(139,61,255,0.4)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Upload QR Image
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'url'}
+              onClick={() => handleSwitchTab('url')}
+              className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-4 text-xs font-semibold transition-all ${
+                activeTab === 'url'
+                  ? 'bg-[#8b3dff] text-white shadow-[0_0_16px_rgba(139,61,255,0.4)]'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              QR Code Image URL
+            </button>
+          </div>
+
+          {/* Option 1: Upload QR Image */}
+          {activeTab === 'upload' ? (
+            <div
+              role="tabpanel"
+              aria-label="Upload QR Image"
+              className="mt-4 grid grid-cols-1 gap-5 rounded-2xl border border-white/[0.07] bg-[#08050f] p-4 sm:grid-cols-[180px_1fr] sm:items-center sm:p-5"
+            >
+              <div className="flex h-[180px] w-full max-w-[180px] items-center justify-center overflow-hidden rounded-2xl border border-violet-500/25 bg-[#06040a] p-2">
+                {uploadDraftDataUrl ? (
+                  <img
+                    src={uploadDraftDataUrl}
+                    alt="Uploaded payment QR preview"
+                    className="h-full w-full rounded-xl bg-white object-contain p-1.5"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center px-4 text-center text-xs text-slate-500">
+                    <ImagePlus
+                      className="mb-2 h-8 w-8 text-violet-400/45"
+                      aria-hidden="true"
+                    />
+                    <span>PNG, JPG, or JPEG</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                  onChange={handleFileChange}
+                  className="hidden"
+                  aria-label="Upload payment QR code image"
+                />
+
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-slate-200">
+                    Upload from phone or computer (PNG, JPG, JPEG · max 2 MB)
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    Selected file:{' '}
+                    <span className="font-mono text-violet-200">
+                      {uploadDraftFileName || 'None selected'}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-3.5 py-2 text-xs font-semibold text-violet-100 hover:bg-violet-900/50"
+                  >
+                    {uploadDraftDataUrl ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Replace Image
+                      </>
+                    ) : (
+                      <>
+                        <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        Choose Image
+                      </>
+                    )}
+                  </button>
+
+                  {uploadDraftDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={handleRemoveUploadDraft}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#13101d] px-3.5 py-2 text-xs font-medium text-slate-300 hover:border-rose-400/40 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Remove
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={handleSaveUploadedQr}
+                    disabled={!uploadDraftDataUrl || !hasUploadChanges}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(147,51,234,0.45)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
+                  >
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    Save QR Image
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Option 2: QR Code Image URL */
+            <div
+              role="tabpanel"
+              aria-label="QR Code Image URL"
+              className="mt-4 grid grid-cols-1 gap-5 rounded-2xl border border-white/[0.07] bg-[#08050f] p-4 sm:grid-cols-[180px_1fr] sm:items-start sm:p-5"
+            >
+              <div className="flex h-[180px] w-full max-w-[180px] items-center justify-center overflow-hidden rounded-2xl border border-violet-500/25 bg-[#06040a] p-2">
+                {isPreviewLoading ? (
+                  <div className="flex flex-col items-center px-3 text-center text-xs text-violet-300">
+                    <Loader2
+                      className="mb-2 h-7 w-7 animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>Checking image...</span>
+                  </div>
+                ) : verifiedUrl ? (
+                  <img
+                    src={verifiedUrl}
+                    alt="QR code URL preview"
+                    referrerPolicy="no-referrer"
+                    onError={() => {
+                      setVerifiedUrl(null);
+                      setQrError(
+                        'The previewed image URL failed to render. Verify the direct image link.'
+                      );
+                    }}
+                    className="h-full w-full rounded-xl bg-white object-contain p-1.5"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center px-4 text-center text-xs text-slate-500">
+                    <QrCode
+                      className="mb-2 h-8 w-8 text-violet-400/45"
+                      aria-hidden="true"
+                    />
+                    <span>Preview will appear here</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="qr-image-url-input"
+                    className="mb-1.5 block text-xs font-semibold text-slate-200"
+                  >
+                    Enter QR Code Image URL
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      ref={urlInputRef}
+                      id="qr-image-url-input"
+                      type="url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={urlInput}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setUrlInput(nextVal);
+                        setQrError('');
+                        setQrSuccess('');
+                        if (isPreviewLoading) {
+                          cancelPendingUrlPreview();
+                        }
+                        if (verifiedUrl && nextVal.trim() !== verifiedUrl) {
+                          setVerifiedUrl(null);
+                        }
+                      }}
+                      placeholder="https://example.com/payment-qr.png"
+                      className="min-h-[42px] flex-1 rounded-xl border border-white/[0.12] bg-[#06040a] px-3.5 text-xs text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handlePreviewUrl}
+                      disabled={isPreviewLoading}
+                      className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-violet-400/35 bg-[#1b0f35] px-4 py-2 text-xs font-semibold text-violet-100 hover:bg-violet-900/50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isPreviewLoading ? (
+                        <>
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                          Previewing...
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          Preview
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Accepts direct HTTPS image URLs only. HTTP, scripts, data
+                    URIs, and SVG links are rejected.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1 sm:justify-start">
+                  <button
+                    type="button"
+                    onClick={handleCancelUrl}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#13101d] px-4 py-2 text-xs font-medium text-slate-200 hover:border-violet-400/40"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveQrUrl}
+                    disabled={!hasUrlChangesToSave || isPreviewLoading}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(147,51,234,0.45)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
+                  >
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    Save QR URL
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {qrError ? (
+            <p
+              className="mt-3 flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+              role="alert"
+            >
+              <AlertCircle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{qrError}</span>
+            </p>
+          ) : null}
+
+          {qrSuccess ? (
+            <p
+              className="mt-3 flex items-start gap-1.5 rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-xs text-[#10B981]"
+              role="status"
+            >
+              <CheckCircle2
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{qrSuccess}</span>
+            </p>
+          ) : null}
+        </div>
+      </section>
+
+      {/* Enlarged Current QR Preview Modal */}
+      {previewModalOpen && savedQrValue ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Current payment QR code preview"
+          onClick={() => setPreviewModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-violet-500/35 bg-[#0b0814] p-5 shadow-2xl shadow-black/90"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Current QR Code
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  QR Source: {SOURCE_LABELS[savedSource]}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={handleSaveSettings}
-                disabled={!hasUnsavedChanges}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(147,51,234,0.45)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
+                onClick={() => setPreviewModalOpen(false)}
+                aria-label="Close QR preview modal"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-white"
               >
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                Save QR Code
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            {qrError ? (
-              <p
-                className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
-                role="alert"
-              >
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{qrError}</span>
-              </p>
-            ) : null}
+            <div className="mt-4 flex flex-col items-center">
+              {!modalQrLoadError ? (
+                <div className="rounded-2xl border border-violet-400/30 bg-white p-3">
+                  <img
+                    src={savedQrValue}
+                    alt="Current payment QR code enlarged preview"
+                    referrerPolicy="no-referrer"
+                    onError={() => setModalQrLoadError(true)}
+                    className="h-60 w-60 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="flex h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-amber-400/35 bg-[#06040a] p-4 text-center text-xs text-amber-300">
+                  <ImageOff className="mb-2 h-8 w-8" aria-hidden="true" />
+                  <span>
+                    Unable to display this QR image. Update the image or URL.
+                  </span>
+                </div>
+              )}
 
-            {qrSuccess ? (
-              <p
-                className="flex items-start gap-1.5 rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-xs text-[#10B981]"
-                role="status"
+              <button
+                type="button"
+                onClick={() => setPreviewModalOpen(false)}
+                className="mt-4 min-h-[38px] w-full rounded-xl border border-white/[0.12] bg-[#13101d] px-4 py-2 text-xs font-medium text-slate-200 hover:border-violet-400/40"
               >
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{qrSuccess}</span>
-              </p>
-            ) : null}
+                Close
+              </button>
+            </div>
           </div>
         </div>
-      </section>
+      ) : null}
 
       {/* 2. Payment Management Statistics */}
       <section className="rounded-2xl border border-violet-500/18 bg-[#0b0814] p-5">
@@ -680,7 +1309,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       <ConfirmDialog
         open={confirmDeleteQr}
         title="Delete Payment QR Code"
-        description="Are you sure you want to remove the uploaded payment QR code? Customers will not be able to pay until a new QR code is uploaded."
+        description="Are you sure you want to remove the current payment QR code? Customers will not be able to pay until a new QR image or URL is saved."
         confirmLabel="Delete QR"
         onConfirm={handleConfirmDeleteQr}
         onCancel={() => setConfirmDeleteQr(false)}
