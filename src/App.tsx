@@ -1122,9 +1122,7 @@ export default function App() {
       addToast(
         'success',
         'Payment settings saved',
-        next.qrImageDataUrl
-          ? 'Updated QR code is now active on the customer payment screen.'
-          : 'Payment configuration updated.'
+        'Updated payment settings are now active on the customer payment screen.'
       );
       return { ok: true };
     },

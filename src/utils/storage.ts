@@ -70,12 +70,25 @@ export function inferQrSource(
   return 'none';
 }
 
+export const DEFAULT_PAYMENT_INSTRUCTIONS = {
+  englishHeading: 'PAYMENT INSTRUCTIONS',
+  englishBody:
+    'Scan the QR code below using your supported UPI payment application. Follow the payment instructions carefully before proceeding.',
+  hinglishHeading: 'IMPORTANT PAYMENT INFORMATION',
+  hinglishBody:
+    'QR code scan karke payment details check karein. Payment se pehle amount aur recipient ki details verify zaroor karein.',
+} as const;
+
 export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
   qrImageDataUrl: null,
   qrFileName: '',
   qrSource: 'none',
   paymentEnabled: true,
   serviceFee: 199,
+  englishInstructionsHeading: DEFAULT_PAYMENT_INSTRUCTIONS.englishHeading,
+  englishInstructionsBody: DEFAULT_PAYMENT_INSTRUCTIONS.englishBody,
+  hinglishInstructionsHeading: DEFAULT_PAYMENT_INSTRUCTIONS.hinglishHeading,
+  hinglishInstructionsBody: DEFAULT_PAYMENT_INSTRUCTIONS.hinglishBody,
   updatedAt: '',
 };
 
@@ -143,6 +156,12 @@ export function loadPaymentSettings(): PaymentSettings {
         ? Math.round(rawFee)
         : 199;
 
+    const pickText = (value: unknown, fallback: string, maxLen: number) => {
+      if (typeof value !== 'string') return fallback;
+      const trimmed = value.trim();
+      return trimmed ? trimmed.slice(0, maxLen) : fallback;
+    };
+
     return {
       qrImageDataUrl: safeQr,
       qrFileName:
@@ -155,6 +174,26 @@ export function loadPaymentSettings(): PaymentSettings {
           ? parsed.paymentEnabled
           : true,
       serviceFee: validFee,
+      englishInstructionsHeading: pickText(
+        parsed.englishInstructionsHeading,
+        DEFAULT_PAYMENT_INSTRUCTIONS.englishHeading,
+        120
+      ),
+      englishInstructionsBody: pickText(
+        parsed.englishInstructionsBody,
+        DEFAULT_PAYMENT_INSTRUCTIONS.englishBody,
+        600
+      ),
+      hinglishInstructionsHeading: pickText(
+        parsed.hinglishInstructionsHeading,
+        DEFAULT_PAYMENT_INSTRUCTIONS.hinglishHeading,
+        120
+      ),
+      hinglishInstructionsBody: pickText(
+        parsed.hinglishInstructionsBody,
+        DEFAULT_PAYMENT_INSTRUCTIONS.hinglishBody,
+        600
+      ),
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
     };
   } catch {

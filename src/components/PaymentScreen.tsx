@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Clock,
   Download,
   ImageOff,
-  Info,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -20,8 +18,10 @@ import {
   PaymentSettings,
   SaveResult,
 } from '../types/vpn';
-import { inferQrSource } from '../utils/storage';
-import { CountryFlag } from './CountryFlag';
+import {
+  DEFAULT_PAYMENT_INSTRUCTIONS,
+  inferQrSource,
+} from '../utils/storage';
 
 interface PaymentScreenProps {
   orderId: string;
@@ -50,51 +50,55 @@ function formatTimer(totalSeconds: number): string {
 
 export const PaymentScreen: React.FC<PaymentScreenProps> = ({
   orderId,
-  country,
   paymentSettings,
   submittedRequest,
-  onSubmitPaymentReference,
   onGenerateNewSession,
   onProceedToSimulatedConnection,
   onBack,
 }) => {
-  const [referenceId, setReferenceId] = useState('');
-  const [refError, setRefError] = useState('');
-  const [submitNotice, setSubmitNotice] = useState('');
   const [qrLoadError, setQrLoadError] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState('');
   const [isDownloading, setIsDownloading] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
 
-  // 5-minute countdown anchored to a monotonic end timestamp per order session
-  const expiresAtRef = useRef<number>(Date.now() + SESSION_DURATION_SECONDS * 1000);
-  const [secondsLeft, setSecondsLeft] = useState<number>(SESSION_DURATION_SECONDS);
+  // 5-minute countdown anchored to a monotonic end timestamp per session
+  const expiresAtRef = useRef<number>(
+    Date.now() + SESSION_DURATION_SECONDS * 1000
+  );
+  const [secondsLeft, setSecondsLeft] = useState<number>(
+    SESSION_DURATION_SECONDS
+  );
 
   const fee = paymentSettings.serviceFee || 199;
-  const effectiveStatus = submittedRequest?.status ?? 'Pending';
-  const isPaid = effectiveStatus === 'PAID';
-  const isRejected = effectiveStatus === 'Rejected';
-  const hasSubmittedPending = Boolean(submittedRequest) && effectiveStatus === 'Pending';
-
+  const isPaid = submittedRequest?.status === 'PAID';
   const qrSource = useMemo(
     () => inferQrSource(paymentSettings.qrImageDataUrl),
     [paymentSettings.qrImageDataUrl]
   );
-  const safeQrSrc = qrSource === 'none' ? null : paymentSettings.qrImageDataUrl;
-  const hasQr = Boolean(safeQrSrc);
+  const safeQrSrc =
+    qrSource === 'none' ? null : paymentSettings.qrImageDataUrl;
   const paymentsDisabled = !paymentSettings.paymentEnabled;
 
-  // Expire only when the timer reaches 00:00 and payment has not been submitted or approved
-  const isExpired = !isPaid && !hasSubmittedPending && secondsLeft <= 0;
-  const isLowTime = !isExpired && !isPaid && !hasSubmittedPending && secondsLeft <= 60;
+  const englishHeading =
+    paymentSettings.englishInstructionsHeading?.trim() ||
+    DEFAULT_PAYMENT_INSTRUCTIONS.englishHeading;
+  const englishBody =
+    paymentSettings.englishInstructionsBody?.trim() ||
+    DEFAULT_PAYMENT_INSTRUCTIONS.englishBody;
+  const hinglishHeading =
+    paymentSettings.hinglishInstructionsHeading?.trim() ||
+    DEFAULT_PAYMENT_INSTRUCTIONS.hinglishHeading;
+  const hinglishBody =
+    paymentSettings.hinglishInstructionsBody?.trim() ||
+    DEFAULT_PAYMENT_INSTRUCTIONS.hinglishBody;
 
-  // Reset countdown and local input whenever a new order session begins
+  const isExpired = !isPaid && secondsLeft <= 0;
+  const isLowTime = !isExpired && !isPaid && secondsLeft <= 60;
+
+  // Reset countdown whenever a new payment session starts
   useEffect(() => {
     expiresAtRef.current = Date.now() + SESSION_DURATION_SECONDS * 1000;
     setSecondsLeft(SESSION_DURATION_SECONDS);
-    setReferenceId('');
-    setRefError('');
-    setSubmitNotice('');
     setDownloadNotice('');
     setZoomOpen(false);
   }, [orderId]);
@@ -105,9 +109,9 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
     setDownloadNotice('');
   }, [safeQrSrc]);
 
-  // Tick every second using real clock delta to avoid timer drift
+  // Update countdown every second from real clock delta
   useEffect(() => {
-    if (isPaid || hasSubmittedPending) return;
+    if (isPaid) return;
 
     const tick = () => {
       const remaining = Math.max(
@@ -120,7 +124,7 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
     tick();
     const intervalId = window.setInterval(tick, 1000);
     return () => window.clearInterval(intervalId);
-  }, [orderId, isPaid, hasSubmittedPending]);
+  }, [orderId, isPaid]);
 
   const progressRatio = Math.max(
     0,
@@ -170,86 +174,18 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setRefError('');
-    setSubmitNotice('');
-
-    if (isExpired) {
-      setRefError(
-        'This payment session has expired. Generate a new payment session to continue.'
-      );
-      return;
-    }
-
-    if (!paymentSettings.paymentEnabled) {
-      setRefError('Payments are currently disabled by an administrator.');
-      return;
-    }
-
-    if (!hasQr || qrLoadError) {
-      setRefError('No valid payment QR code is currently available.');
-      return;
-    }
-
-    const cleaned = referenceId.trim().toUpperCase();
-    if (!cleaned || cleaned.length < 6) {
-      setRefError('Enter a valid payment reference / UTR ID (min 6 characters).');
-      return;
-    }
-    if (!/^[A-Z0-9-]{6,32}$/.test(cleaned)) {
-      setRefError('Use letters, numbers, or hyphens only.');
-      return;
-    }
-
-    const result = onSubmitPaymentReference(cleaned);
-    if (!result.ok) {
-      setRefError(result.error || 'Could not submit payment reference.');
-      return;
-    }
-
-    setReferenceId('');
-    setSubmitNotice(
-      'Payment reference submitted. Verification stays Pending until approved by an authorized admin.'
-    );
-  };
-
-  const canSubmit =
-    !isExpired &&
-    !isPaid &&
-    paymentSettings.paymentEnabled &&
-    hasQr &&
-    !qrLoadError;
-
-  const badgeClass = isPaid
-    ? 'border-[#10B981]/45 bg-[#10B981]/15 text-[#10B981]'
-    : isExpired
-      ? 'border-rose-500/45 bg-rose-500/12 text-rose-300'
-      : isRejected
-        ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-        : 'border-amber-400/35 bg-amber-500/10 text-amber-200';
-
-  const badgeLabel = isPaid
-    ? 'Verified · PAID'
-    : isExpired
-      ? 'Session Expired'
-      : isRejected
-        ? 'Rejected'
-        : 'Pending Verification';
-
   return (
     <>
       <section
-        className="relative w-full max-w-[440px] rounded-[28px] border border-violet-500/30 bg-[#090611] px-5 py-6 shadow-[0_0_70px_rgba(124,58,237,0.22),0_28px_70px_rgba(0,0,0,0.9)] transition-all duration-300 sm:px-7 sm:py-7"
-        aria-label="Direct QR payment screen"
+        className="relative w-full max-w-[430px] rounded-[28px] border border-violet-500/30 bg-[#090611] px-5 py-6 shadow-[0_0_70px_rgba(124,58,237,0.22),0_28px_70px_rgba(0,0,0,0.9)] transition-all duration-300 sm:px-7 sm:py-7"
+        aria-label="QR Payment Screen"
       >
-        {/* Top electric violet glow accent line */}
         <div
           className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-violet-400/80 to-transparent"
           aria-hidden="true"
         />
 
-        {/* Top Bar: Back + Live Status Badge */}
+        {/* 1. Back Button (+ compact Demo label) */}
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -260,137 +196,16 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
             Back
           </button>
 
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold ${badgeClass}`}
-          >
-            {isPaid ? (
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : isExpired || isRejected ? (
-              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {badgeLabel}
+          <span className="rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 text-[10.5px] font-medium text-violet-200">
+            Demo Interface
           </span>
         </div>
 
-        {/* 5-Minute Circular + Digital Countdown Timer */}
-        {!isPaid ? (
-          <div
-            className={`mt-4 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 transition-colors ${
-              isExpired
-                ? 'border-rose-500/40 bg-rose-950/25'
-                : isLowTime
-                  ? 'border-amber-400/40 bg-amber-950/20'
-                  : 'border-violet-500/25 bg-[#100a1e]'
-            }`}
-          >
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium tracking-[0.02em] text-slate-300">
-                {hasSubmittedPending
-                  ? 'Verification In Progress'
-                  : 'Payment Session Expires In'}
-              </p>
-              <p
-                className={`mt-0.5 font-mono text-2xl font-bold tracking-[0.08em] tabular-nums ${
-                  isExpired
-                    ? 'text-rose-400'
-                    : isLowTime
-                      ? 'animate-pulse text-amber-300'
-                      : hasSubmittedPending
-                        ? 'text-violet-300'
-                        : 'text-white'
-                }`}
-                aria-live="polite"
-              >
-                {hasSubmittedPending
-                  ? 'Submitted'
-                  : isExpired
-                    ? '00:00'
-                    : formatTimer(secondsLeft)}
-              </p>
-            </div>
-
-            <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-              <svg
-                className="h-14 w-14 -rotate-90"
-                viewBox="0 0 56 56"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="28"
-                  cy="28"
-                  r={TIMER_RADIUS}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.08)"
-                  strokeWidth="4"
-                />
-                <circle
-                  cx="28"
-                  cy="28"
-                  r={TIMER_RADIUS}
-                  fill="none"
-                  stroke={
-                    isExpired
-                      ? '#f43f5e'
-                      : isLowTime
-                        ? '#fbbf24'
-                        : hasSubmittedPending
-                          ? '#a855f7'
-                          : '#8b3dff'
-                  }
-                  strokeWidth="4"
-                  strokeLinecap="round"
-                  strokeDasharray={TIMER_CIRCUMFERENCE}
-                  strokeDashoffset={
-                    hasSubmittedPending ? 0 : strokeDashoffset
-                  }
-                  className="transition-[stroke-dashoffset,stroke] duration-700 ease-linear"
-                />
-              </svg>
-              <Clock
-                className={`absolute h-4 w-4 ${
-                  isExpired
-                    ? 'text-rose-400'
-                    : isLowTime
-                      ? 'text-amber-300'
-                      : 'text-violet-300'
-                }`}
-                aria-hidden="true"
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {/* Professional English Heading (Above QR) */}
-        <div className="mt-5 text-center">
-          <h1 className="text-[22px] font-bold leading-snug tracking-tight text-white sm:text-[24px]">
-            Complete Your Payment &amp; Get Connected
-          </h1>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-            Complete the payment to proceed with your VPN service and redeem code
-            assistance.
-          </p>
-        </div>
-
-        {/* Clear upfront demo disclosure */}
-        <div className="mt-3.5 flex items-start gap-2 rounded-xl border border-violet-500/20 bg-[#130d24] px-3 py-2 text-[10.5px] leading-relaxed text-violet-200/85">
-          <Info
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-400"
-            aria-hidden="true"
-          />
-          <span>
-            Demo payment notice: This VPN portal is simulated and does not create
-            a real VPN tunnel. Do not transfer real funds for a non-operational
-            service.
-          </span>
-        </div>
-
-        {/* Paid State */}
+        {/* Paid State (if verified by authorized admin) */}
         {isPaid ? (
-          <div className="mt-5 space-y-4">
+          <div className="mt-6 space-y-4">
             <div
-              className="flex flex-col items-center rounded-2xl border border-[#10B981]/45 bg-[#071c15] px-5 py-6 text-center shadow-[0_0_32px_rgba(16,185,129,0.16)]"
+              className="flex flex-col items-center rounded-2xl border border-[#10B981]/45 bg-[#071c15] px-5 py-7 text-center shadow-[0_0_32px_rgba(16,185,129,0.16)]"
               role="status"
             >
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#10B981]/20 text-[#10B981]">
@@ -400,9 +215,8 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
                 Payment Verified
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-emerald-100/85">
-                Order <span className="font-mono font-semibold text-[#10B981]">{orderId}</span>{' '}
-                is confirmed as <strong className="text-[#10B981]">PAID</strong>.
-                You can now start the simulated connection state.
+                Confirmed as <strong className="text-[#10B981]">PAID</strong>.
+                You may now start the simulated connection.
               </p>
             </div>
 
@@ -415,254 +229,212 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
               START SIMULATED CONNECTION
             </button>
           </div>
-        ) : isExpired ? (
-          /* Session Expired State */
-          <div className="mt-5 space-y-4">
+        ) : (
+          <>
+            {/* 2. Five-Minute Countdown Timer */}
             <div
-              className="flex flex-col items-center rounded-2xl border border-rose-500/40 bg-[#170912] px-5 py-7 text-center shadow-[0_0_36px_rgba(244,63,94,0.14)]"
-              role="alert"
+              className={`mt-5 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 transition-colors ${
+                isExpired
+                  ? 'border-rose-500/40 bg-rose-950/25'
+                  : isLowTime
+                    ? 'border-amber-400/40 bg-amber-950/20'
+                    : 'border-violet-500/25 bg-[#100a1e]'
+              }`}
             >
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/15 text-rose-400">
-                <XCircle className="h-7 w-7" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium tracking-[0.02em] text-slate-300">
+                  Payment Session Expires In
+                </p>
+                <p
+                  className={`mt-0.5 font-mono text-2xl font-bold tracking-[0.08em] tabular-nums ${
+                    isExpired
+                      ? 'text-rose-400'
+                      : isLowTime
+                        ? 'animate-pulse text-amber-300'
+                        : 'text-white'
+                  }`}
+                  aria-live="polite"
+                >
+                  {isExpired ? '00:00' : formatTimer(secondsLeft)}
+                </p>
               </div>
-              <h2 className="mt-3 text-base font-bold text-white">
-                Session Expired
-              </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-rose-100/80">
-                Your 5-minute payment session has expired. Payment has not been
-                marked successful. Generate a new session to get a fresh timer
-                and Order ID.
-              </p>
-              <p className="mt-2 font-mono text-[11px] text-slate-400">
-                Expired Order: {orderId}
-              </p>
+
+              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+                <svg
+                  className="h-14 w-14 -rotate-90"
+                  viewBox="0 0 56 56"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={TIMER_RADIUS}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.08)"
+                    strokeWidth="4"
+                  />
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={TIMER_RADIUS}
+                    fill="none"
+                    stroke={
+                      isExpired
+                        ? '#f43f5e'
+                        : isLowTime
+                          ? '#fbbf24'
+                          : '#8b3dff'
+                    }
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeDasharray={TIMER_CIRCUMFERENCE}
+                    strokeDashoffset={strokeDashoffset}
+                    className="transition-[stroke-dashoffset,stroke] duration-700 ease-linear"
+                  />
+                </svg>
+                <Clock
+                  className={`absolute h-4 w-4 ${
+                    isExpired
+                      ? 'text-rose-400'
+                      : isLowTime
+                        ? 'text-amber-300'
+                        : 'text-violet-300'
+                  }`}
+                  aria-hidden="true"
+                />
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onGenerateNewSession}
-              className="flex h-[54px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8b3dff] via-[#a855f7] to-[#9333ea] px-6 text-sm font-bold tracking-[0.03em] text-white shadow-[0_0_30px_rgba(168,85,247,0.48)] transition-all hover:brightness-110 active:scale-[0.98]"
-            >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              Generate New Payment Session
-            </button>
-          </div>
-        ) : (
-          /* Active Direct QR Payment State */
-          <>
-            {/* QR Code Section */}
-            <div className="mt-4 flex flex-col items-center rounded-2xl border border-violet-500/35 bg-[#0c0718] p-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_36px_rgba(139,61,255,0.16)]">
-              <div className="mb-3 flex w-full items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 text-slate-300">
-                  <CountryFlag
-                    code={country.code}
-                    className="h-[13px] w-[19px] shrink-0 overflow-hidden rounded-[2px]"
-                  />
-                  {country.name}
-                </span>
-                <span className="font-mono text-violet-300">{orderId}</span>
-              </div>
-
-              {safeQrSrc && !qrLoadError ? (
-                <button
-                  type="button"
-                  onClick={() => setZoomOpen(true)}
-                  aria-label="Zoom QR code"
-                  className="group relative rounded-2xl border border-violet-400/50 bg-white p-3 shadow-[0_0_38px_rgba(139,61,255,0.32)] transition-transform duration-200 hover:scale-[1.02] focus:outline-none focus:ring-2 focus:ring-violet-400"
-                >
-                  <img
-                    src={safeQrSrc}
-                    alt="Payment QR code"
-                    referrerPolicy="no-referrer"
-                    onError={() => setQrLoadError(true)}
-                    className="h-56 w-56 object-contain sm:h-60 sm:w-60"
-                  />
-                  <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg bg-[#0b0814]/85 px-2 py-1 text-[10px] font-medium text-violet-200 opacity-90 backdrop-blur-sm transition-opacity group-hover:opacity-100">
-                    <ZoomIn className="h-3 w-3" aria-hidden="true" />
-                    Zoom
-                  </span>
-                </button>
-              ) : safeQrSrc && qrLoadError ? (
+            {isExpired ? (
+              <div className="mt-5 space-y-4">
                 <div
-                  className="flex h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-amber-400/35 bg-[#06040a] p-4 text-xs text-amber-200"
+                  className="flex flex-col items-center rounded-2xl border border-rose-500/40 bg-[#170912] px-5 py-7 text-center shadow-[0_0_36px_rgba(244,63,94,0.14)]"
                   role="alert"
                 >
-                  <ImageOff
-                    className="mb-2 h-8 w-8 text-amber-300/80"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    Unable to load the payment QR image right now. Please ask an
-                    administrator to update the QR code.
-                  </span>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-500/15 text-rose-400">
+                    <XCircle className="h-7 w-7" aria-hidden="true" />
+                  </div>
+                  <h2 className="mt-3 text-base font-bold text-white">
+                    Session Expired
+                  </h2>
+                  <p className="mt-1.5 text-xs leading-relaxed text-rose-100/80">
+                    This payment session has ended. Generate a new session to
+                    continue.
+                  </p>
                 </div>
-              ) : (
-                <div className="flex h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-violet-500/30 bg-[#06040a] p-4 text-xs text-slate-400">
-                  <QrCode
-                    className="mb-2 h-8 w-8 text-violet-400/50"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {paymentsDisabled
-                      ? 'Payments are currently disabled by an administrator.'
-                      : 'No payment QR code configured yet. An admin must upload a QR image or URL.'}
-                  </span>
-                </div>
-              )}
 
-              {/* Amount */}
-              <div className="mt-4 flex items-baseline justify-center gap-1.5">
-                <span className="text-xs font-medium uppercase tracking-[0.06em] text-slate-400">
-                  Amount
-                </span>
-                <span className="font-mono text-2xl font-extrabold tabular-nums text-[#10B981]">
-                  ₹{fee.toLocaleString('en-IN')}
-                </span>
-              </div>
-
-              {/* Download QR + Zoom QR Controls */}
-              {safeQrSrc && !qrLoadError ? (
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleDownloadQr}
-                    disabled={isDownloading}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-400/40 bg-[#1b0f35] px-4 py-1.5 text-xs font-semibold text-violet-100 transition-colors hover:bg-violet-900/60 disabled:cursor-not-allowed disabled:opacity-55"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isDownloading ? 'Preparing...' : 'Download QR'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoomOpen(true)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#13101d] px-4 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-violet-400/45 hover:text-white"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
-                    Zoom QR
-                  </button>
-                </div>
-              ) : null}
-
-              {downloadNotice ? (
-                <p
-                  className="mt-2.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
-                  role="status"
+                <button
+                  type="button"
+                  onClick={onGenerateNewSession}
+                  className="flex h-[54px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8b3dff] via-[#a855f7] to-[#9333ea] px-6 text-sm font-bold tracking-[0.03em] text-white shadow-[0_0_30px_rgba(168,85,247,0.48)] transition-all hover:brightness-110 active:scale-[0.98]"
                 >
-                  {downloadNotice}
-                </p>
-              ) : null}
-            </div>
-
-            {/* Professional Hinglish Payment Instructions (Below QR) */}
-            <div className="mt-4 rounded-2xl border border-violet-500/20 bg-[#100a1b] px-4 py-3.5">
-              <h2 className="text-xs font-bold uppercase tracking-[0.06em] text-violet-300">
-                Payment Instructions
-              </h2>
-              <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-200">
-                ₹{fee.toLocaleString('en-IN')} ka payment complete karke apni
-                connection request submit karein. Payment verification ke baad
-                aapki VPN service aur redeem code se judi problem ki assistance
-                process ki jayegi.
-              </p>
-            </div>
-
-            {paymentsDisabled ? (
-              <div
-                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
-                role="alert"
-              >
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Payments are currently disabled by an administrator.</span>
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  Generate New Payment Session
+                </button>
               </div>
-            ) : null}
-
-            {isRejected ? (
-              <div
-                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
-                role="alert"
-              >
-                <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  This payment was rejected during verification. Please check
-                  your reference ID and resubmit or contact an administrator.
-                </span>
-              </div>
-            ) : null}
-
-            {hasSubmittedPending ? (
-              <div
-                className="mt-3 flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-100"
-                role="status"
-              >
-                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-                <div>
-                  <p className="font-semibold text-amber-200">
-                    Pending Admin Verification
+            ) : (
+              <>
+                {/* 3. English Payment Instructions */}
+                <div className="mt-4 rounded-2xl border border-violet-500/22 bg-[#100a1b] px-4 py-3.5 text-center">
+                  <h1 className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-violet-300">
+                    {englishHeading}
+                  </h1>
+                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-200">
+                    {englishBody}
                   </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/85">
-                    {submitNotice ||
-                      'Your payment reference has been received and awaits review by an authorized administrator.'}
+                </div>
+
+                {/* 4. QR Code, 5. Amount ₹199, 6. Download QR & Zoom QR */}
+                <div className="mt-4 flex flex-col items-center rounded-2xl border border-violet-500/35 bg-[#0c0718] p-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_0_36px_rgba(139,61,255,0.16)]">
+                  {safeQrSrc && !qrLoadError ? (
+                    <button
+                      type="button"
+                      onClick={() => setZoomOpen(true)}
+                      aria-label="Zoom QR code"
+                      className="group relative rounded-2xl border border-violet-400/50 bg-white p-3 shadow-[0_0_38px_rgba(139,61,255,0.32)] transition-transform duration-200 hover:scale-[1.02] focus:outline-none focus:ring-2 focus:ring-violet-400"
+                    >
+                      <img
+                        src={safeQrSrc}
+                        alt="Payment QR code"
+                        referrerPolicy="no-referrer"
+                        onError={() => setQrLoadError(true)}
+                        className="h-56 w-56 object-contain sm:h-60 sm:w-60"
+                      />
+                    </button>
+                  ) : safeQrSrc && qrLoadError ? (
+                    <div
+                      className="flex h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-amber-400/35 bg-[#06040a] p-4 text-xs text-amber-200"
+                      role="alert"
+                    >
+                      <ImageOff
+                        className="mb-2 h-8 w-8 text-amber-300/80"
+                        aria-hidden="true"
+                      />
+                      <span>Unable to load payment QR image.</span>
+                    </div>
+                  ) : (
+                    <div className="flex h-52 w-full flex-col items-center justify-center rounded-2xl border border-dashed border-violet-500/30 bg-[#06040a] p-4 text-xs text-slate-400">
+                      <QrCode
+                        className="mb-2 h-8 w-8 text-violet-400/50"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {paymentsDisabled
+                          ? 'Payments are currently disabled.'
+                          : 'No payment QR code configured.'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* 5. Amount */}
+                  <p className="mt-4 font-mono text-3xl font-extrabold tabular-nums text-[#10B981]">
+                    ₹{fee.toLocaleString('en-IN')}
                   </p>
-                  {submittedRequest?.referenceId ? (
-                    <p className="mt-1 font-mono text-[11px] text-white">
-                      Ref ID: {submittedRequest.referenceId}
+
+                  {/* 6. Download QR and Zoom QR buttons */}
+                  {safeQrSrc && !qrLoadError ? (
+                    <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleDownloadQr}
+                        disabled={isDownloading}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-400/40 bg-[#1b0f35] px-4 py-2 text-xs font-semibold text-violet-100 transition-colors hover:bg-violet-900/60 disabled:cursor-not-allowed disabled:opacity-55"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        {isDownloading ? 'Preparing...' : 'Download QR'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZoomOpen(true)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#13101d] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-violet-400/45 hover:text-white"
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                        Zoom QR
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {downloadNotice ? (
+                    <p
+                      className="mt-2.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200"
+                      role="status"
+                    >
+                      {downloadNotice}
                     </p>
                   ) : null}
                 </div>
-              </div>
-            ) : null}
 
-            {/* Payment Reference Section */}
-            <form
-              onSubmit={handleSubmit}
-              className="mt-4 space-y-3 border-t border-white/[0.08] pt-4"
-            >
-              <div>
-                <label
-                  htmlFor="payment-reference-id"
-                  className="mb-1.5 block text-xs font-semibold text-slate-200"
-                >
-                  Payment Reference ID / UTR
-                </label>
-                <input
-                  id="payment-reference-id"
-                  type="text"
-                  autoComplete="off"
-                  value={referenceId}
-                  onChange={(e) => {
-                    setReferenceId(e.target.value);
-                    if (refError) setRefError('');
-                  }}
-                  placeholder="Enter payment reference ID"
-                  disabled={!canSubmit}
-                  className="min-h-[46px] w-full rounded-xl border border-white/[0.12] bg-[#06040a] px-3.5 font-mono text-sm uppercase text-white placeholder:font-sans placeholder:normal-case placeholder:text-slate-500 focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-                />
-                <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-500">
-                  Scan using any supported UPI app. Never share your UPI PIN or
-                  banking password. Submissions stay Pending until verified by an
-                  authorized administrator.
-                </p>
-              </div>
-
-              {refError ? (
-                <p
-                  className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
-                  role="alert"
-                >
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{refError}</span>
-                </p>
-              ) : null}
-
-              <button
-                type="submit"
-                disabled={!canSubmit}
-                className="flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#8b3dff] via-[#a855f7] to-[#9333ea] px-6 text-sm font-bold tracking-[0.04em] text-white shadow-[0_0_30px_rgba(168,85,247,0.48),0_10px_24px_rgba(124,58,237,0.38)] transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
-              >
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                {hasSubmittedPending ? 'Update Reference ID' : 'Submit Payment'}
-              </button>
-            </form>
+                {/* 7. Hinglish Payment Instructions */}
+                <div className="mt-4 rounded-2xl border border-violet-500/22 bg-[#100a1b] px-4 py-3.5 text-center">
+                  <h2 className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-violet-300">
+                    {hinglishHeading}
+                  </h2>
+                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-200">
+                    {hinglishBody}
+                  </p>
+                </div>
+              </>
+            )}
           </>
         )}
       </section>
@@ -681,14 +453,9 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <div className="text-left">
-                <h3 className="text-sm font-bold text-white">
-                  Scan &amp; Pay ₹{fee.toLocaleString('en-IN')}
-                </h3>
-                <p className="font-mono text-[11px] text-violet-300">
-                  {orderId}
-                </p>
-              </div>
+              <span className="font-mono text-sm font-bold text-[#10B981]">
+                ₹{fee.toLocaleString('en-IN')}
+              </span>
               <button
                 type="button"
                 onClick={() => setZoomOpen(false)}

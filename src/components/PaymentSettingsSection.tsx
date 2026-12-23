@@ -328,6 +328,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
       return;
     }
     const res = onSaveSettings({
+      ...paymentSettings,
       qrImageDataUrl: uploadDraftDataUrl,
       qrFileName: uploadDraftFileName || 'uploaded-qr.png',
       qrSource: 'upload',
@@ -436,6 +437,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     }
 
     const res = onSaveSettings({
+      ...paymentSettings,
       qrImageDataUrl: verifiedUrl,
       qrFileName: hostname,
       qrSource: 'url',
@@ -470,6 +472,7 @@ export const PaymentSettingsSection: React.FC<PaymentSettingsSectionProps> = ({
     setUrlInput('');
     setVerifiedUrl(null);
     const res = onSaveSettings({
+      ...paymentSettings,
       qrImageDataUrl: null,
       qrFileName: '',
       qrSource: 'none',

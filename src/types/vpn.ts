@@ -179,6 +179,10 @@ export interface PaymentSettings {
   qrSource?: PaymentQrSource;
   paymentEnabled: boolean;
   serviceFee: number;
+  englishInstructionsHeading?: string;
+  englishInstructionsBody?: string;
+  hinglishInstructionsHeading?: string;
+  hinglishInstructionsBody?: string;
   updatedAt: string;
 }
 

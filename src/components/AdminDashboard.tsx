@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   CheckCircle2,
+  FileText,
   Globe,
   KeyRound,
   LogOut,
@@ -44,8 +45,16 @@ import { CountryFlag } from './CountryFlag';
 import { ConfirmDialog } from './ConfirmDialog';
 import { AdminIdsSection } from './AdminIdsSection';
 import { PaymentSettingsSection } from './PaymentSettingsSection';
+import { PaymentInstructionsSection } from './PaymentInstructionsSection';
 
-type AdminTab = 'vpn' | 'countries' | 'ip' | 'redeem' | 'requests' | 'payments';
+type AdminTab =
+  | 'vpn'
+  | 'countries'
+  | 'ip'
+  | 'redeem'
+  | 'requests'
+  | 'payments'
+  | 'payment-instructions';
 type EntryFilter = 'all' | 'active' | 'inactive';
 
 interface AdminDashboardProps {
@@ -317,6 +326,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     redeem: 'Search redeem codes by code or tier...',
     requests: 'Search requests by country, IP address, or code...',
     payments: 'Search payments by order ID or reference ID...',
+    'payment-instructions': 'Edit payment instructions...',
   }[activeTab];
 
   // Modal openers
@@ -638,6 +648,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       label: 'Payment Settings',
       icon: <QrCode className="h-4 w-4" aria-hidden="true" />,
     },
+    {
+      id: 'payment-instructions',
+      label: 'Payment Instructions',
+      icon: <FileText className="h-4 w-4" aria-hidden="true" />,
+    },
   ];
 
   return (
@@ -811,6 +826,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             onSaveSettings={onSavePaymentSettings}
             onApprovePayment={onApprovePayment}
             onRejectPayment={onRejectPayment}
+          />
+        ) : activeTab === 'payment-instructions' ? (
+          <PaymentInstructionsSection
+            currentAdmin={currentAdmin}
+            paymentSettings={paymentSettings}
+            onSaveSettings={onSavePaymentSettings}
           />
         ) : (
           <>
