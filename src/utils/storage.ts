@@ -1,14 +1,7 @@
-import { AdminAccount, PaymentQrSource, PaymentSettings } from '../types/vpn';
+import { PaymentQrSource, PaymentSettings } from '../types/vpn';
 
 export const STORAGE_KEYS = {
-  vpnEntries: 'indoxdpro_vpn_entries_v1',
-  ipCodes: 'indoxdpro_ip_codes_v1',
-  redeemCodes: 'indoxdpro_redeem_codes_v1',
-  requests: 'indoxdpro_connection_requests_v1',
-  admins: 'indoxdpro_admin_accounts_v1',
-  adminAuth: 'indoxdpro_admin_auth_hash_v1',
   paymentSettings: 'indoxdpro_payment_settings_v1',
-  paymentRequests: 'indoxdpro_payment_requests_v1',
 } as const;
 
 const SAFE_UPLOAD_DATA_URL_RE =
@@ -91,25 +84,6 @@ export const DEFAULT_PAYMENT_SETTINGS: PaymentSettings = {
   hinglishInstructionsBody: DEFAULT_PAYMENT_INSTRUCTIONS.hinglishBody,
   updatedAt: '',
 };
-
-export interface StoredAdminAuth {
-  adminId: string;
-  username: string;
-  passwordHash: string;
-}
-
-const DEFAULT_ADMIN_ACCOUNT: AdminAccount = {
-  id: 'adm-default-551',
-  adminId: 'admin551',
-  username: 'admin551',
-  role: 'Super Admin',
-  active: true,
-  createdAt: '2026-12-23',
-};
-
-const DEFAULT_ADMIN_SHA256 =
-  '77cb00a14f6011fdf0f7b960798254092fbb83b1e50884f7a4e9cd1f674bdda3';
-const DEFAULT_ADMIN_FALLBACK_HASH = 'fb-db9d6875';
 
 export function loadStoredArray<T>(key: string): T[] {
   try {
@@ -199,58 +173,4 @@ export function loadPaymentSettings(): PaymentSettings {
   } catch {
     return DEFAULT_PAYMENT_SETTINGS;
   }
-}
-
-export function ensureDefaultAdminAccounts(): AdminAccount[] {
-  const existing = loadStoredArray<AdminAccount>(STORAGE_KEYS.admins);
-  const hasConfiguredAdmin = existing.some(
-    (acc) => acc.username.toLowerCase() === DEFAULT_ADMIN_ACCOUNT.username
-  );
-  if (hasConfiguredAdmin) {
-    return existing;
-  }
-  const next = [DEFAULT_ADMIN_ACCOUNT, ...existing];
-  saveStoredValue(STORAGE_KEYS.admins, next);
-  return next;
-}
-
-export function loadAdminAuthRecords(): StoredAdminAuth[] {
-  const existing = loadStoredArray<StoredAdminAuth>(STORAGE_KEYS.adminAuth);
-  const expectedHash = window.crypto?.subtle
-    ? DEFAULT_ADMIN_SHA256
-    : DEFAULT_ADMIN_FALLBACK_HASH;
-  const idx = existing.findIndex(
-    (rec) => rec.username.toLowerCase() === DEFAULT_ADMIN_ACCOUNT.username
-  );
-  if (idx !== -1) {
-    return existing;
-  }
-  const next: StoredAdminAuth[] = [
-    {
-      adminId: DEFAULT_ADMIN_ACCOUNT.adminId,
-      username: DEFAULT_ADMIN_ACCOUNT.username,
-      passwordHash: expectedHash,
-    },
-    ...existing,
-  ];
-  saveStoredValue(STORAGE_KEYS.adminAuth, next);
-  return next;
-}
-
-export async function hashSecret(input: string): Promise<string> {
-  if (window.crypto?.subtle) {
-    const encoded = new TextEncoder().encode(input);
-    const buffer = await window.crypto.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(buffer))
-      .map((byte) => byte.toString(16).padStart(2, '0'))
-      .join('');
-  }
-
-  // Deterministic fallback hash only if subtle crypto is unavailable in context
-  let h1 = 0x811c9dc5;
-  for (let i = 0; i < input.length; i += 1) {
-    h1 ^= input.charCodeAt(i);
-    h1 = Math.imul(h1, 0x01000193);
-  }
-  return `fb-${(h1 >>> 0).toString(16).padStart(8, '0')}`;
 }

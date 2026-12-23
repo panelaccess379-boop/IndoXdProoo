@@ -44,7 +44,6 @@ export const COLLECTIONS = {
   paymentRequests: 'paymentRequests',
 } as const;
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'panelaccess379@gmail.com';
 export const MAX_QR_FIRESTORE_CHARS = 740000;
 
 const REDEEM_CODE_ID_RE = /^[A-Z0-9_-]{1,64}$/;
@@ -403,72 +402,130 @@ export async function logConnectionRequestToDb(
 }
 
 // ------------------------------------------------------------------
-// Admin Check Helper
+// Password-Based Admin Auth Sync Helpers (no Google Sign-In)
 // ------------------------------------------------------------------
-export async function checkUserAdminRecord(
-  uid: string,
-  email: string | null | undefined,
-  emailVerified: boolean
-): Promise<AdminAccount | null> {
-  if (!emailVerified) return null;
+export function adminIdToFirebaseEmail(adminId: string): string {
+  const clean = adminId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  return `${clean || 'sagar551'}@indoxdpro.local`;
+}
 
-  if (email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
-    const adminRef = doc(db, COLLECTIONS.admins, uid);
-    try {
-      const snap = await getDoc(adminRef);
-      if (snap.exists()) {
-        const data = snap.data() as Record<string, unknown>;
-        return {
-          id: snap.id,
-          adminId: typeof data.adminId === 'string' ? data.adminId : 'ADM-001',
-          username:
-            typeof data.username === 'string'
-              ? data.username
-              : email.split('@')[0],
-          role: (data.role as AdminAccount['role']) || 'Super Admin',
-          active: data.active !== false,
-          createdAt:
-            typeof data.createdAt === 'string'
-              ? data.createdAt
-              : new Date().toISOString().slice(0, 10),
-        };
-      }
-      const bootstrapped: AdminAccount = {
-        id: uid,
-        adminId: 'ADM-001',
-        username: email.split('@')[0].slice(0, 80),
-        role: 'Super Admin',
-        active: true,
-        createdAt: new Date().toISOString().slice(0, 10),
-      };
-      await setDoc(adminRef, {
-        ...bootstrapped,
-        email: email.slice(0, 160),
-      });
-      return bootstrapped;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.admins}/${uid}`);
-    }
-  }
+export async function connectFirebaseEmailSession(
+  adminId: string,
+  password: string
+): Promise<{ ok: boolean; warning?: string }> {
+  const {
+    createUserWithEmailAndPassword,
+    signInWithEmailAndPassword,
+  } = await import('firebase/auth');
+  const { auth } = await import('./firebase');
+
+  const email = adminIdToFirebaseEmail(adminId);
 
   try {
-    const snap = await getDoc(doc(db, COLLECTIONS.admins, uid));
-    if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
-    if (!data.active) return null;
+    await signInWithEmailAndPassword(auth, email, password);
+    return { ok: true };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code: unknown }).code)
+        : '';
+
+    if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+      try {
+        await createUserWithEmailAndPassword(auth, email, password);
+        return { ok: true };
+      } catch (createErr) {
+        const createCode =
+          createErr && typeof createErr === 'object' && 'code' in createErr
+            ? String((createErr as { code: unknown }).code)
+            : '';
+        if (createCode === 'auth/operation-not-allowed') {
+          return {
+            ok: false,
+            warning:
+              'Enable Email/Password in Firebase Console (Authentication → Sign-in method) so admin changes sync to Firestore.',
+          };
+        }
+        if (createCode === 'auth/email-already-in-use') {
+          return {
+            ok: false,
+            warning:
+              'Firebase Auth password for this admin account does not match. Update or reset it in Firebase Console → Authentication → Users.',
+          };
+        }
+        return {
+          ok: false,
+          warning:
+            'Could not connect Firebase Auth session for Firestore cloud writes.',
+        };
+      }
+    }
+
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        warning:
+          'Enable Email/Password in Firebase Console (Authentication → Sign-in method) so admin changes sync to Firestore.',
+      };
+    }
+
     return {
-      id: snap.id,
-      adminId: typeof data.adminId === 'string' ? data.adminId : uid.slice(0, 8),
-      username: typeof data.username === 'string' ? data.username : 'Admin',
-      role: (data.role as AdminAccount['role']) || 'Operator',
-      active: Boolean(data.active),
-      createdAt:
-        typeof data.createdAt === 'string'
-          ? data.createdAt
-          : new Date().toISOString().slice(0, 10),
+      ok: false,
+      warning:
+        'Could not connect Firebase Auth session for Firestore cloud writes.',
     };
+  }
+}
+
+export async function ensurePasswordAdminProfile(
+  uid: string,
+  adminId: string,
+  email: string | null | undefined
+): Promise<AdminAccount | null> {
+  const adminRef = doc(db, COLLECTIONS.admins, uid);
+  const cleanAdminId = clamp(adminId || 'sagar551', 64);
+  try {
+    const snap = await getDoc(adminRef);
+    if (snap.exists()) {
+      const data = snap.data() as Record<string, unknown>;
+      return {
+        id: snap.id,
+        adminId:
+          typeof data.adminId === 'string'
+            ? data.adminId
+            : cleanAdminId.toUpperCase(),
+        username:
+          typeof data.username === 'string' ? data.username : cleanAdminId,
+        role: (data.role as AdminAccount['role']) || 'Super Admin',
+        active: data.active !== false,
+        createdAt:
+          typeof data.createdAt === 'string'
+            ? data.createdAt
+            : new Date().toISOString().slice(0, 10),
+      };
+    }
+    const profile: AdminAccount = {
+      id: uid,
+      adminId: cleanAdminId.toUpperCase(),
+      username: cleanAdminId,
+      role: 'Super Admin',
+      active: true,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    await setDoc(adminRef, {
+      ...profile,
+      email: (email || adminIdToFirebaseEmail(cleanAdminId)).slice(0, 160),
+    });
+    return profile;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.admins}/${uid}`);
+    handleFirestoreError(
+      error,
+      OperationType.GET,
+      `${COLLECTIONS.admins}/${uid}`
+    );
   }
 }
 

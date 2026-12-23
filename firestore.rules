@@ -42,9 +42,15 @@ service cloud.firestore {
       return code is string && code in ['US', 'GB', 'IN', 'DE', 'SG', 'JP', 'CA', 'FR', 'NL', 'AU'];
     }
 
+    function isPasswordAdmin() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email == 'sagar551@indoxdpro.local';
+    }
+
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'panelaccess379@gmail.com' ||
+      return isSignedIn() && (
+        isPasswordAdmin() ||
         (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
