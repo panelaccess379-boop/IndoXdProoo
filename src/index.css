@@ -7,42 +7,45 @@
 
 :root {
   color-scheme: dark;
-  --nova-bg: #050914;
-  --nova-surface: rgba(11, 18, 34, 0.72);
-  --nova-surface-solid: #0b1222;
-  --nova-border: rgba(148, 163, 184, 0.14);
-  --nova-border-strong: rgba(56, 189, 248, 0.35);
-  --nova-blue: #2563eb;
-  --nova-cyan: #22d3ee;
+  --nova-bg: #05030a;
+  --nova-surface: rgba(17, 10, 31, 0.84);
+  --nova-surface-solid: #110a1f;
+  --nova-border: rgba(167, 139, 250, 0.24);
+  --nova-border-strong: rgba(168, 85, 247, 0.55);
+  --nova-blue: #7c3aed;
+  --nova-cyan: #a855f7;
 }
 
 html,
 body {
   background-color: var(--nova-bg);
-  color: #f1f5f9;
+  color: #f8fafc;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100%;
 }
 
-/* Reusable subtle glass surface utility */
+/* Reusable dark purple glass surface utility */
 .nova-glass {
   background: linear-gradient(
     180deg,
-    rgba(13, 22, 42, 0.76) 0%,
-    rgba(8, 14, 28, 0.82) 100%
+    rgba(24, 14, 44, 0.86) 0%,
+    rgba(12, 7, 23, 0.92) 100%
   );
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(148, 163, 184, 0.14);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(167, 139, 250, 0.24);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.65),
+    0 0 42px rgba(124, 58, 237, 0.14);
 }
 
 .nova-glass-subtle {
-  background: rgba(12, 20, 38, 0.56);
+  background: rgba(18, 11, 34, 0.68);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(148, 163, 184, 0.11);
+  border: 1px solid rgba(167, 139, 250, 0.18);
 }
 
 /* Smooth orbital rings and motion (compositor-only) */

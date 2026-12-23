@@ -75,9 +75,9 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
     <div ref={containerRef} className="relative">
       <label
         htmlFor="country-selector-trigger"
-        className="mb-2 block text-xs font-medium tracking-[0.02em] text-slate-300"
+        className="mb-2 block text-[13px] font-semibold tracking-[0.01em] text-violet-100/90"
       >
-        Country Selection
+        Country
       </label>
 
       <button
@@ -87,34 +87,45 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
         onClick={handleToggle}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400 disabled:cursor-not-allowed disabled:opacity-60 ${
+        className={`flex h-[56px] w-full items-center justify-between gap-3 rounded-2xl border px-3.5 text-left transition-all duration-150 focus:border-[#a855f7] focus:shadow-[0_0_20px_rgba(168,85,247,0.38)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
           error
-            ? 'border-rose-500/60 bg-rose-950/20'
-            : isOpen
-              ? 'border-cyan-400/60 bg-[#0d1830]'
-              : 'border-white/[0.12] bg-[#070e1d]/90 hover:border-white/[0.24]'
+            ? 'border-rose-500/75 bg-rose-950/20'
+            : isOpen || selectedCountry
+              ? 'border-[#a855f7] bg-[#0e0919] shadow-[0_0_20px_rgba(168,85,247,0.36)]'
+              : 'border-[#a855f7]/75 bg-[#0c0815] shadow-[0_0_16px_rgba(168,85,247,0.22)] hover:border-[#b56dff] hover:shadow-[0_0_22px_rgba(168,85,247,0.36)]'
         }`}
       >
         {selectedCountry ? (
           <span className="flex min-w-0 items-center gap-3">
-            <CountryFlag code={selectedCountry.code} className="h-[18px] w-[27px] shrink-0 overflow-hidden rounded-[3px]" />
-            <span className="min-w-0 truncate text-sm font-medium text-slate-100">
-              {selectedCountry.name}
+            <span className="flex h-8 w-11 shrink-0 items-center justify-center rounded-lg border border-violet-400/20 bg-[#1c1134]">
+              <Globe
+                className="h-[17px] w-[17px] text-violet-200"
+                aria-hidden="true"
+              />
             </span>
-            <span className="hidden shrink-0 text-xs text-slate-400 sm:inline">
-              · {selectedCountry.city}
+            <CountryFlag
+              code={selectedCountry.code}
+              className="h-[16px] w-[24px] shrink-0 overflow-hidden rounded-[3px]"
+            />
+            <span className="min-w-0 truncate text-[15px] font-medium text-white">
+              {selectedCountry.name}
             </span>
           </span>
         ) : (
-          <span className="flex items-center gap-2.5 text-sm text-slate-500">
-            <Globe className="h-4 w-4 text-slate-500" aria-hidden="true" />
-            Select a country node
+          <span className="flex items-center gap-3 text-[15px] text-slate-300/80">
+            <span className="flex h-8 w-11 shrink-0 items-center justify-center rounded-lg border border-violet-400/20 bg-[#1c1134]">
+              <Globe
+                className="h-[17px] w-[17px] text-violet-200"
+                aria-hidden="true"
+              />
+            </span>
+            <span>Select Country</span>
           </span>
         )}
 
         <ChevronDown
-          className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
-            isOpen ? 'rotate-180 text-cyan-300' : ''
+          className={`mr-1 h-4 w-4 shrink-0 text-slate-300/80 transition-transform duration-150 ${
+            isOpen ? 'rotate-180 text-violet-300' : ''
           }`}
           aria-hidden="true"
         />
@@ -128,14 +139,14 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
 
       {isOpen ? (
         <div
-          className="absolute z-30 mt-2 w-full overflow-hidden rounded-xl border border-white/[0.14] bg-[#091224]/98 shadow-2xl shadow-black/60 backdrop-blur-2xl"
+          className="absolute z-40 mt-2 w-full overflow-hidden rounded-2xl border border-violet-400/35 bg-[#110922]/98 shadow-2xl shadow-black/80 backdrop-blur-2xl"
           role="listbox"
           aria-label="Available demo countries"
         >
-          <div className="border-b border-white/[0.08] p-2.5">
+          <div className="border-b border-violet-500/20 p-2.5">
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-violet-400/70"
                 aria-hidden="true"
               />
               <input
@@ -144,14 +155,14 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search country or city..."
-                className="w-full rounded-lg border border-white/[0.08] bg-[#050a16] py-2 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/50 focus:outline-none"
+                className="w-full rounded-xl border border-violet-500/25 bg-[#090514] py-2 pl-8 pr-3 text-xs text-white placeholder:text-violet-200/40 focus:border-violet-400 focus:outline-none"
               />
             </div>
           </div>
 
-          <div className="max-h-64 overflow-y-auto py-1">
+          <div className="max-h-60 overflow-y-auto py-1">
             {filteredCountries.length === 0 ? (
-              <div className="px-4 py-6 text-center text-xs text-slate-400">
+              <div className="px-4 py-6 text-center text-xs text-violet-200/50">
                 No matching countries found.
               </div>
             ) : (
@@ -167,10 +178,10 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
                       onSelect(country);
                       setIsOpen(false);
                     }}
-                    className={`flex min-h-[44px] w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors ${
+                    className={`flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left transition-colors ${
                       isSelected
-                        ? 'bg-cyan-500/12 text-cyan-200'
-                        : 'text-slate-200 hover:bg-white/[0.06]'
+                        ? 'bg-violet-600/25 text-violet-100'
+                        : 'text-slate-200 hover:bg-violet-500/12'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-3">
@@ -179,22 +190,22 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
                         className="h-[16px] w-[24px] shrink-0 overflow-hidden rounded-[2px]"
                       />
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">
+                        <span className="block truncate text-sm font-medium text-white">
                           {country.name}
                         </span>
-                        <span className="block text-[11px] text-slate-400">
-                          {country.city} · {country.region}
+                        <span className="block text-[11px] text-violet-200/55">
+                          {country.city}
                         </span>
                       </span>
                     </span>
 
-                    <span className="flex shrink-0 items-center gap-2.5">
-                      <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    <span className="flex shrink-0 items-center gap-2">
+                      <span className="font-mono text-[11px] tabular-nums text-violet-200/50">
                         {country.demoIp}
                       </span>
                       {isSelected ? (
                         <Check
-                          className="h-4 w-4 text-cyan-300"
+                          className="h-4 w-4 text-violet-300"
                           aria-hidden="true"
                         />
                       ) : null}

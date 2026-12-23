@@ -98,7 +98,7 @@ export const ConnectionStage: React.FC<ConnectionStageProps> = ({
 
   return (
     <section
-      className="nova-glass relative flex h-full flex-col items-center justify-between overflow-hidden rounded-2xl px-6 py-8 sm:px-8 sm:py-10"
+      className="nova-glass relative flex h-full flex-col items-center justify-between overflow-hidden rounded-2xl px-5 py-6 sm:px-7 sm:py-7"
       aria-label="VPN connection control"
     >
       {/* Subtle radial glow tuned to current simulated state */}
@@ -128,7 +128,7 @@ export const ConnectionStage: React.FC<ConnectionStageProps> = ({
       </div>
 
       {/* Dominant animated orbital button */}
-      <div className="relative z-10 my-9 flex h-56 w-56 items-center justify-center sm:h-64 sm:w-64">
+      <div className="relative z-10 my-6 flex h-52 w-52 items-center justify-center sm:h-56 sm:w-56">
         {/* Expanding ripple rings while active or connecting */}
         {isConnected || isConnecting ? (
           <>
@@ -201,7 +201,7 @@ export const ConnectionStage: React.FC<ConnectionStageProps> = ({
           onClick={onPrimaryAction}
           disabled={isConnecting}
           aria-label={buttonLabel}
-          className={`group relative flex h-40 w-40 flex-col items-center justify-center rounded-full border text-center transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-300 active:scale-[0.96] disabled:cursor-wait sm:h-44 sm:w-44 ${
+          className={`group relative flex h-36 w-36 flex-col items-center justify-center rounded-full border text-center transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-300 active:scale-[0.96] disabled:cursor-wait sm:h-40 sm:w-40 ${
             isConnected
               ? 'border-emerald-400/55 bg-gradient-to-b from-[#0b2a27] to-[#07161a] shadow-[0_0_45px_rgba(16,185,129,0.22)] hover:border-rose-400/60 hover:from-[#26111c] hover:to-[#120911] hover:shadow-[0_0_45px_rgba(244,63,94,0.25)]'
               : isConnecting
@@ -238,8 +238,8 @@ export const ConnectionStage: React.FC<ConnectionStageProps> = ({
       </div>
 
       {/* Live timer + target summary */}
-      <div className="relative z-10 w-full space-y-5">
-        <div className="flex flex-col items-center justify-center border-t border-white/[0.08] pt-5">
+      <div className="relative z-10 w-full space-y-4">
+        <div className="flex flex-col items-center justify-center border-t border-white/[0.08] pt-4">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-[0.04em] text-slate-400">
             <Timer className="h-3.5 w-3.5" aria-hidden="true" />
             Session Duration

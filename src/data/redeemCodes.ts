@@ -1,26 +1,39 @@
-import { RedeemResult } from '../types/vpn';
+import {
+  ManagedIpCode,
+  ManagedRedeemCode,
+  RedeemResult,
+} from '../types/vpn';
 
-interface DemoCodeDefinition {
-  tierLabel: string;
-  description: string;
+// Starts completely empty; admin manually adds and manages all codes.
+export const INITIAL_REDEEM_CODES: ManagedRedeemCode[] = [];
+
+export const INITIAL_IP_CODES: ManagedIpCode[] = [];
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
-export const DEMO_REDEEM_CODES: Record<string, DemoCodeDefinition> = {
-  NOVA2026: {
-    tierLabel: 'Demo Pro Access',
-    description: '30-day simulated Pro tunnel preview unlocked.',
-  },
-  SHIELDVIP: {
-    tierLabel: 'Demo VIP Tier',
-    description: 'Priority demo routing profile activated.',
-  },
-  FASTDEMO: {
-    tierLabel: 'Demo Speed Pack',
-    description: 'Simulated low-latency preset enabled.',
-  },
-};
+export function isRedeemCodeExpired(expiryDate?: string): boolean {
+  const trimmed = (expiryDate ?? '').trim();
+  if (!trimmed) return false;
+  return trimmed < getTodayDateKey();
+}
 
-export function validateDemoRedeemCode(rawCode: string): RedeemResult {
+export function formatBalanceLabel(balance?: number, fallback?: string): string {
+  if (typeof balance === 'number' && Number.isFinite(balance) && balance > 0) {
+    return `₹${balance.toLocaleString('en-IN')}`;
+  }
+  return fallback || '—';
+}
+
+export function validateDemoRedeemCode(
+  rawCode: string,
+  managedCodes: ManagedRedeemCode[]
+): RedeemResult {
   const normalized = rawCode.trim().toUpperCase();
 
   if (!normalized) {
@@ -32,23 +45,83 @@ export function validateDemoRedeemCode(rawCode: string): RedeemResult {
     };
   }
 
-  const matched = DEMO_REDEEM_CODES[normalized];
-  if (matched) {
+  const matched = managedCodes.find(
+    (entry) => entry.code.trim().toUpperCase() === normalized
+  );
+
+  if (!matched) {
     return {
-      status: 'valid',
+      status: 'invalid',
       code: normalized,
-      tierLabel: matched.tierLabel,
-      message: `Code accepted: ${matched.description}`,
+      tierLabel: 'Invalid Code',
+      message: 'Code not recognized. Please enter a valid active redeem code.',
     };
   }
 
+  if (!matched.enabled) {
+    return {
+      status: 'invalid',
+      code: normalized,
+      tierLabel: 'Code Disabled',
+      message: 'This redeem code has been disabled by an administrator.',
+    };
+  }
+
+  if (isRedeemCodeExpired(matched.expiryDate)) {
+    return {
+      status: 'invalid',
+      code: normalized,
+      tierLabel: 'Code Expired',
+      message: `This redeem code expired on ${matched.expiryDate}.`,
+    };
+  }
+
+  const balanceLabel = formatBalanceLabel(matched.balance, matched.tierLabel);
+
   return {
-    status: 'invalid',
-    code: normalized,
-    tierLabel: 'Invalid Code',
-    message:
-      'Code not recognized. Try NOVA2026, SHIELDVIP, or FASTDEMO for this demo.',
+    status: 'valid',
+    code: matched.code,
+    tierLabel: balanceLabel,
+    balance: matched.balance,
+    message: matched.description
+      ? `Code accepted (${balanceLabel}): ${matched.description}`
+      : `Code accepted (${balanceLabel}).`,
   };
+}
+
+export function validateManagedIpCode(
+  rawCode: string,
+  managedIpCodes: ManagedIpCode[]
+): { valid: boolean; error?: string; matched?: ManagedIpCode } {
+  const normalized = rawCode.trim().toUpperCase();
+
+  if (!normalized) {
+    return { valid: false, error: 'IP code is required to run the demo.' };
+  }
+
+  if (!isValidIpCode(normalized)) {
+    return { valid: false, error: 'Use 4–14 letters, numbers, or hyphens.' };
+  }
+
+  const matched = managedIpCodes.find(
+    (entry) => entry.code.trim().toUpperCase() === normalized
+  );
+
+  if (!matched) {
+    return {
+      valid: false,
+      error: 'IP code not recognized. Use an active admin-approved IP code.',
+    };
+  }
+
+  if (!matched.enabled) {
+    return {
+      valid: false,
+      error: 'This IP code is currently disabled by an administrator.',
+    };
+  }
+
+  return { valid: true, matched };
 }
 
 export function isValidIpAddress(value: string): boolean {

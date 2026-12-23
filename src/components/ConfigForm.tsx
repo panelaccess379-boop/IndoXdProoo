@@ -26,6 +26,7 @@ interface ConfigFormProps {
   redeemResult: RedeemResult;
   errors: FormErrors;
   status: ConnectionStatus;
+  activeRedeemSampleCodes: string[];
   onSelectCountry: (country: CountryNode) => void;
   onChangeIpAddress: (value: string) => void;
   onChangeIpCode: (value: string) => void;
@@ -36,8 +37,6 @@ interface ConfigFormProps {
   onResetConfig: () => void;
 }
 
-const SAMPLE_CODES = ['NOVA2026', 'SHIELDVIP', 'FASTDEMO'];
-
 export const ConfigForm: React.FC<ConfigFormProps> = ({
   countries,
   selectedCountry,
@@ -47,6 +46,7 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
   redeemResult,
   errors,
   status,
+  activeRedeemSampleCodes,
   onSelectCountry,
   onChangeIpAddress,
   onChangeIpCode,
@@ -67,10 +67,10 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
 
   return (
     <section
-      className="nova-glass flex h-full flex-col rounded-2xl p-5 sm:p-7"
+      className="nova-glass flex h-full flex-col rounded-2xl p-5 sm:p-6"
       aria-label="VPN demo configuration"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
         <div>
           <h2 className="text-base font-semibold text-slate-100">
             Connection Configuration
@@ -91,7 +91,7 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
         </button>
       </div>
 
-      <div className="mt-5 space-y-5">
+      <div className="mt-4 flex flex-1 flex-col gap-4">
         {/* Country Selection */}
         <CountrySelect
           countries={countries}
@@ -208,7 +208,7 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
         </div>
 
         {/* Redeem Code */}
-        <div className="border-t border-white/[0.08] pt-5">
+        <div className="border-t border-white/[0.08] pt-4">
           <div className="mb-2 flex items-center justify-between gap-2">
             <label
               htmlFor="redeem-code-input"
@@ -280,10 +280,10 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{redeemResult.message}</span>
             </p>
-          ) : (
+          ) : activeRedeemSampleCodes.length > 0 ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
               <span>Try demo codes:</span>
-              {SAMPLE_CODES.map((code) => (
+              {activeRedeemSampleCodes.slice(0, 3).map((code) => (
                 <button
                   key={code}
                   type="button"
@@ -294,14 +294,15 @@ export const ConfigForm: React.FC<ConfigFormProps> = ({
                 </button>
               ))}
             </div>
+          ) : (
+            <p className="mt-2 text-[11px] text-slate-500">
+              No active demo redeem codes available.
+            </p>
           )}
         </div>
 
         {/* Form footer actions */}
-        <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-          <p className="text-[11px] text-slate-500">
-            Stored strictly in memory. Clears on reload.
-          </p>
+        <div className="mt-auto flex flex-wrap items-center justify-end gap-3 border-t border-white/[0.08] pt-3.5">
           <button
             type="button"
             onClick={onResetConfig}
