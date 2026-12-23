@@ -122,12 +122,10 @@ function writePersistedInput(key: string, value: string): void {
 }
 
 export default function App() {
-  // Screen navigation & server-verified admin session state
+  // Screen navigation & Firebase Auth persisted admin session state
   const [screenMode, setScreenMode] = useState<ScreenMode>('site');
   const [authReady, setAuthReady] = useState(false);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccount | null>(null);
-  const [firebaseUserUid, setFirebaseUserUid] = useState<string | null>(null);
-  const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
 
   // Admin-managed registries synced directly from Firestore
   const [vpnEntries, setVpnEntries] = useState<VpnEntry[]>([]);
@@ -222,62 +220,50 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Server-side HttpOnly session check on initial mount & page refresh
+  // Firebase Auth persisted session readiness gate (no custom backend API)
   useEffect(() => {
-    let active = true;
-    void (async () => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setCurrentAdmin(null);
+        setAuthReady(true);
+        return;
+      }
+      const derivedUsername = user.email
+        ? user.email.split('@')[0]
+        : 'sagar551';
       try {
-        const res = await fetch('/api/admin/session', {
-          credentials: 'include',
-        });
-        if (!active) return;
-        if (res.ok) {
-          const data = (await res.json()) as {
-            authenticated?: boolean;
-            admin?: AdminAccount;
-          };
-          setCurrentAdmin(
-            data.authenticated && data.admin ? data.admin : null
-          );
+        const profile = await ensurePasswordAdminProfile(
+          user.uid,
+          derivedUsername,
+          user.email
+        );
+        if (profile && profile.active) {
+          setCurrentAdmin(profile);
         } else {
+          await signOut(auth).catch(() => {});
           setCurrentAdmin(null);
         }
       } catch {
-        if (active) setCurrentAdmin(null);
+        await signOut(auth).catch(() => {});
+        setCurrentAdmin(null);
       } finally {
-        if (active) setAuthReady(true);
+        setAuthReady(true);
       }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Track Firebase Client Auth user state for Firestore read/write sync
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setFirebaseUserUid(user ? user.uid : null);
     });
     return unsubscribe;
   }, []);
 
-  // Protect admin route & clear stale Firebase client auth if server session is missing
+  // Protect admin route when unauthenticated
   useEffect(() => {
-    if (!authReady) return;
-    if (!currentAdmin) {
-      if (screenMode === 'admin-dashboard') {
-        setScreenMode('admin-login');
-      }
-      if (auth.currentUser) {
-        void signOut(auth).catch(() => {});
-      }
+    if (authReady && !currentAdmin && screenMode === 'admin-dashboard') {
+      setScreenMode('admin-login');
     }
   }, [authReady, currentAdmin, screenMode]);
 
-  // Subscribe to Admin collections ONLY when server session AND Firebase Auth are active
-  const currentAdminUsername = currentAdmin?.username ?? null;
+  // Subscribe to Admin collections ONLY when authenticated as an active admin
+  const currentAdminUid = currentAdmin?.id ?? null;
   useEffect(() => {
-    if (!authReady || !currentAdminUsername || !firebaseUserUid) {
+    if (!authReady || !currentAdminUid) {
       setVpnEntries([]);
       setRedeemCodes([]);
       setIpCodes([]);
@@ -287,25 +273,6 @@ export default function App() {
       return;
     }
 
-    let cancelled = false;
-    void ensurePasswordAdminProfile(
-      firebaseUserUid,
-      currentAdminUsername,
-      auth.currentUser?.email
-    )
-      .then((profile) => {
-        if (!cancelled && profile) {
-          setCloudSyncWarning(null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCloudSyncWarning(
-            'Unable to verify admin profile in Firestore. Ensure Email/Password sign-in is enabled in Firebase Console.'
-          );
-        }
-      });
-
     const unsubscribe = subscribeAdminCollections({
       onRedeemCodes: setRedeemCodes,
       onIpCodes: setIpCodes,
@@ -314,16 +281,15 @@ export default function App() {
       onAdmins: setAdminAccounts,
       onPaymentRequests: setPaymentRequests,
       onError: () => {
-        setCloudSyncWarning(
-          'Unable to sync admin collections from Firestore. Verify Email/Password sign-in is enabled and Firestore rules are deployed.'
+        addToast(
+          'error',
+          'Database sync issue',
+          'Unable to sync admin data from Firestore.'
         );
       },
     });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [authReady, currentAdminUsername, firebaseUserUid]);
+    return unsubscribe;
+  }, [addToast, authReady, currentAdminUid]);
 
   // Cleanup all timers on unmount
   useEffect(() => {
@@ -789,16 +755,13 @@ export default function App() {
   }, [currentAdmin, screenMode]);
 
   const handleAdminLoginSuccess = useCallback(
-    (admin: AdminAccount, syncWarning?: string | null) => {
+    (admin: AdminAccount) => {
       setCurrentAdmin(admin);
-      setCloudSyncWarning(syncWarning ?? null);
       setScreenMode('admin-dashboard');
       addToast(
         'success',
         `Welcome, ${admin.username}`,
-        syncWarning
-          ? 'Signed in. Check the cloud sync notice in the panel.'
-          : 'All changes sync in real time across every device.'
+        'All changes sync in real time across every device.'
       );
     },
     [addToast]
@@ -806,23 +769,11 @@ export default function App() {
 
   const handleAdminLogout = useCallback(async () => {
     try {
-      await fetch('/api/admin/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-      });
-    } catch {
-      // Continue local logout cleanup
-    }
-    try {
       await signOut(auth);
     } catch {
       // Ignore Firebase sign-out error
     }
     setCurrentAdmin(null);
-    setCloudSyncWarning(null);
     setScreenMode('site');
     addToast('info', 'Signed out', 'Returned to the customer portal.');
   }, [addToast]);
@@ -1671,7 +1622,6 @@ export default function App() {
             onSavePaymentSettings={handleSavePaymentSettings}
             onApprovePayment={handleApprovePayment}
             onRejectPayment={handleRejectPayment}
-            cloudSyncWarning={cloudSyncWarning}
             onBackToSite={() => setScreenMode('site')}
             onLogout={handleAdminLogout}
           />

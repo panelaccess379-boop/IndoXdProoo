@@ -111,8 +111,6 @@ interface AdminDashboardProps {
   onSavePaymentSettings: (next: PaymentSettings) => SaveResult;
   onApprovePayment: (id: string) => SaveResult;
   onRejectPayment: (id: string) => SaveResult;
-  // Cloud sync status notice
-  cloudSyncWarning?: string | null;
   // Navigation
   onBackToSite: () => void;
   onLogout: () => void;
@@ -169,7 +167,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSavePaymentSettings,
   onApprovePayment,
   onRejectPayment,
-  cloudSyncWarning,
   onBackToSite,
   onLogout,
 }) => {
@@ -684,16 +681,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       <div className="mx-auto w-full max-w-5xl flex-1 space-y-4 px-4 py-4 sm:px-6 sm:py-6">
-        {cloudSyncWarning ? (
-          <div
-            role="status"
-            className="flex items-start gap-2.5 rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-200"
-          >
-            <Shield className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-            <span>{cloudSyncWarning}</span>
-          </div>
-        ) : null}
-
         {/* 2. Main Dashboard Card — exact ordering from screenshot */}
         <section className="rounded-2xl border border-violet-500/18 bg-[#0b0814] p-5 sm:p-6">
           {/* Kicker: Shield icon + IndoXDPro Admin · Authorized Admin */}

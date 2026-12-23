@@ -402,80 +402,114 @@ export async function logConnectionRequestToDb(
 }
 
 // ------------------------------------------------------------------
-// Password-Based Admin Auth Sync Helpers (no Google Sign-In)
+// Password-Based Admin Auth Sync Helpers (Direct Firebase Auth)
 // ------------------------------------------------------------------
 export function adminIdToFirebaseEmail(adminId: string): string {
-  const clean = adminId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]/g, '');
+  const trimmed = adminId.trim().toLowerCase();
+  if (trimmed.includes('@')) {
+    return trimmed;
+  }
+  const clean = trimmed.replace(/[^a-z0-9._-]/g, '');
   return `${clean || 'sagar551'}@indoxdpro.local`;
 }
 
-export async function connectFirebaseEmailSession(
+export async function signInAdminWithFirebase(
   adminId: string,
   password: string
-): Promise<{ ok: boolean; warning?: string }> {
+): Promise<{ ok: true; admin: AdminAccount } | { ok: false; error: string }> {
   const {
-    createUserWithEmailAndPassword,
+    browserLocalPersistence,
+    setPersistence,
     signInWithEmailAndPassword,
+    signOut,
   } = await import('firebase/auth');
   const { auth } = await import('./firebase');
 
-  const email = adminIdToFirebaseEmail(adminId);
+  const trimmedId = adminId.trim();
+  const email = adminIdToFirebaseEmail(trimmedId);
+  const displayUsername = trimmedId.includes('@')
+    ? trimmedId.split('@')[0]
+    : trimmedId;
 
   try {
-    await signInWithEmailAndPassword(auth, email, password);
-    return { ok: true };
+    await setPersistence(auth, browserLocalPersistence);
+    const cred = await signInWithEmailAndPassword(auth, email, password);
+
+    try {
+      const profile = await ensurePasswordAdminProfile(
+        cred.user.uid,
+        displayUsername,
+        cred.user.email
+      );
+      if (!profile || !profile.active) {
+        await signOut(auth);
+        return {
+          ok: false,
+          error: 'This administrator account is disabled or unauthorized.',
+        };
+      }
+      return { ok: true, admin: profile };
+    } catch {
+      await signOut(auth).catch(() => {});
+      return {
+        ok: false,
+        error:
+          'Account authenticated, but Firestore Security Rules denied admin access. Verify this user is authorized in Firestore.',
+      };
+    }
   } catch (err) {
     const code =
       err && typeof err === 'object' && 'code' in err
         ? String((err as { code: unknown }).code)
         : '';
 
-    if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
-      try {
-        await createUserWithEmailAndPassword(auth, email, password);
-        return { ok: true };
-      } catch (createErr) {
-        const createCode =
-          createErr && typeof createErr === 'object' && 'code' in createErr
-            ? String((createErr as { code: unknown }).code)
-            : '';
-        if (createCode === 'auth/operation-not-allowed') {
-          return {
-            ok: false,
-            warning:
-              'Enable Email/Password in Firebase Console (Authentication → Sign-in method) so admin changes sync to Firestore.',
-          };
-        }
-        if (createCode === 'auth/email-already-in-use') {
-          return {
-            ok: false,
-            warning:
-              'Firebase Auth password for this admin account does not match. Update or reset it in Firebase Console → Authentication → Users.',
-          };
-        }
-        return {
-          ok: false,
-          warning:
-            'Could not connect Firebase Auth session for Firestore cloud writes.',
-        };
-      }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-email'
+    ) {
+      return {
+        ok: false,
+        error: 'Invalid Admin ID or Password.',
+      };
     }
-
+    if (code === 'auth/user-disabled') {
+      return {
+        ok: false,
+        error: 'This administrator account has been disabled.',
+      };
+    }
     if (code === 'auth/operation-not-allowed') {
       return {
         ok: false,
-        warning:
-          'Enable Email/Password in Firebase Console (Authentication → Sign-in method) so admin changes sync to Firestore.',
+        error:
+          'Email/Password login is not enabled in Firebase Console (Authentication → Sign-in method).',
+      };
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        ok: false,
+        error:
+          'This domain is not listed under Firebase Console → Authentication → Settings → Authorized domains.',
+      };
+    }
+    if (code === 'auth/too-many-requests') {
+      return {
+        ok: false,
+        error: 'Too many failed login attempts. Please wait a few minutes and try again.',
+      };
+    }
+    if (code === 'auth/network-request-failed') {
+      return {
+        ok: false,
+        error: 'Network error reaching Firebase Authentication. Check your connection and try again.',
       };
     }
 
     return {
       ok: false,
-      warning:
-        'Could not connect Firebase Auth session for Firestore cloud writes.',
+      error: 'Unable to sign in with Firebase Authentication. Please try again.',
     };
   }
 }

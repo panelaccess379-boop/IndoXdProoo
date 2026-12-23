@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,15 +6,14 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  Lock,
   Shield,
   User,
 } from 'lucide-react';
 import { AdminAccount } from '../types/vpn';
-import { connectFirebaseEmailSession } from '../lib/firestoreSync';
+import { signInAdminWithFirebase } from '../lib/firestoreSync';
 
 interface AdminLoginProps {
-  onSuccess: (admin: AdminAccount, cloudSyncWarning?: string | null) => void;
+  onSuccess: (admin: AdminAccount) => void;
   onBackToSite: () => void;
 }
 
@@ -24,42 +23,9 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
 }) => {
   const [adminId, setAdminId] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [setupRequired, setSetupRequired] = useState(false);
-  const [isCheckingStatus, setIsCheckingStatus] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const res = await fetch('/api/admin/auth-status', {
-          credentials: 'include',
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          setupRequired?: boolean;
-          defaultAdminId?: string;
-        };
-        if (!active) return;
-        if (data.setupRequired) {
-          setSetupRequired(true);
-          if (data.defaultAdminId) {
-            setAdminId(data.defaultAdminId);
-          }
-        }
-      } catch {
-        // Default to standard login view
-      } finally {
-        if (active) setIsCheckingStatus(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,56 +41,16 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
       return;
     }
 
-    if (setupRequired) {
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match.');
-        return;
-      }
-    }
-
     setIsSubmitting(true);
     try {
-      const endpoint = setupRequired ? '/api/admin/claim' : '/api/admin/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({
-          adminId: cleanId,
-          password,
-        }),
-      });
-
-      const payload = (await res.json()) as {
-        authenticated?: boolean;
-        admin?: AdminAccount;
-        setupRequired?: boolean;
-        error?: string;
-      };
-
-      if (!res.ok || !payload.authenticated || !payload.admin) {
-        if (payload.setupRequired) {
-          setSetupRequired(true);
-        }
-        setError(payload.error || 'Invalid Admin ID or Password.');
+      const result = await signInAdminWithFirebase(cleanId, password);
+      if (!result.ok) {
+        setError(result.error);
         return;
       }
-
-      // Connect Firebase Auth email/password session for Firestore cloud sync
-      const fbStatus = await connectFirebaseEmailSession(cleanId, password);
-      onSuccess(
-        payload.admin,
-        fbStatus.ok ? null : fbStatus.warning || null
-      );
+      onSuccess(result.admin);
     } catch {
-      setError('Unable to reach the authentication server. Please try again.');
+      setError('Unable to sign in right now. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -151,9 +77,8 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
             IndoXDPro Admin
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            {setupRequired
-              ? 'Create your initial administrator password to secure and unlock the portal.'
-              : 'Sign in with your Admin ID and password to manage VPN entries, codes, and payment settings.'}
+            Sign in with your Admin ID and password to manage VPN entries,
+            codes, and payment settings.
           </p>
         </div>
 
@@ -182,7 +107,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                   if (error) setError('');
                 }}
                 placeholder="Enter Admin ID"
-                disabled={isCheckingStatus || isSubmitting}
+                disabled={isSubmitting}
                 className="min-h-[46px] w-full rounded-xl border border-white/[0.12] bg-[#06040a] py-2.5 pl-10 pr-3.5 text-sm text-white placeholder-slate-500 transition-colors focus:border-violet-400/70 focus:outline-none focus:ring-2 focus:ring-violet-500/25 disabled:opacity-60"
               />
             </div>
@@ -194,7 +119,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
               htmlFor="admin-password-input"
               className="mb-1.5 block text-xs font-medium text-slate-300"
             >
-              {setupRequired ? 'Set Admin Password' : 'Password'}
+              Password
             </label>
             <div className="relative flex items-center">
               <KeyRound
@@ -205,16 +130,14 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                 id="admin-password-input"
                 type={showPassword ? 'text' : 'password'}
                 name="password"
-                autoComplete={setupRequired ? 'new-password' : 'current-password'}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder={
-                  setupRequired ? 'Create password (min 6 chars)' : 'Enter password'
-                }
-                disabled={isCheckingStatus || isSubmitting}
+                placeholder="Enter password"
+                disabled={isSubmitting}
                 className="min-h-[46px] w-full rounded-xl border border-white/[0.12] bg-[#06040a] py-2.5 pl-10 pr-11 text-sm text-white placeholder-slate-500 transition-colors focus:border-violet-400/70 focus:outline-none focus:ring-2 focus:ring-violet-500/25 disabled:opacity-60"
               />
               <button
@@ -232,37 +155,6 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
             </div>
           </div>
 
-          {setupRequired ? (
-            <div>
-              <label
-                htmlFor="admin-confirm-password-input"
-                className="mb-1.5 block text-xs font-medium text-slate-300"
-              >
-                Confirm Password
-              </label>
-              <div className="relative flex items-center">
-                <Lock
-                  className="pointer-events-none absolute left-3.5 h-4 w-4 text-violet-400"
-                  aria-hidden="true"
-                />
-                <input
-                  id="admin-confirm-password-input"
-                  type={showPassword ? 'text' : 'password'}
-                  name="confirmPassword"
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    if (error) setError('');
-                  }}
-                  placeholder="Re-enter password"
-                  disabled={isCheckingStatus || isSubmitting}
-                  className="min-h-[46px] w-full rounded-xl border border-white/[0.12] bg-[#06040a] py-2.5 pl-10 pr-3.5 text-sm text-white placeholder-slate-500 transition-colors focus:border-violet-400/70 focus:outline-none focus:ring-2 focus:ring-violet-500/25 disabled:opacity-60"
-                />
-              </div>
-            </div>
-          ) : null}
-
           {error ? (
             <p
               className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
@@ -279,18 +171,18 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
           {/* Login Button */}
           <button
             type="submit"
-            disabled={isCheckingStatus || isSubmitting}
+            disabled={isSubmitting}
             className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#9333ea] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(147,51,234,0.45)] transition-all duration-150 hover:brightness-110 active:scale-[0.99] disabled:cursor-wait disabled:opacity-80"
           >
-            {isCheckingStatus || isSubmitting ? (
+            {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                {setupRequired ? 'Activating…' : 'Logging in…'}
+                Logging in…
               </>
             ) : (
               <>
                 <Shield className="h-4 w-4" aria-hidden="true" />
-                {setupRequired ? 'Set Password & Login' : 'Login'}
+                Login
               </>
             )}
           </button>
